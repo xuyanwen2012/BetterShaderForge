@@ -1,9 +1,0 @@
-{
-  "findings": "Iteration 7 is a severe regression across all problem sizes. The variant achieves only 19.67, 3.39, 105.14, and 281.53 GFLOP/s at sizes 256\u20132048, compared to the baseline's 172, 350, 379, and 349 GFLOP/s respectively. Size 4096 timed out entirely. The dispatch times show extreme variance (e.g., std/mean ratio > 1.8x at size 256, and 4.6x at size 512), with individual timings ranging from ~4\u00b5s to ~13,500\u00b5s for the same problem size. This wild instability strongly suggests a broken synchronization pattern, memory access conflict, or incorrect barrier usage causing sporadic GPU stalls.",
-  "verdict": "PIVOT",
-  "reasoning": "The variant is statistically significantly *worse* than baseline at every size (p < 0.05, all negative deltas from -19% to -99%). The extreme dispatch time variance is a red flag for a fundamentally broken shader \u2014 healthy GPU dispatches don't vary by 3000x for the same workload. After 7 iterations with 4 consecutive PIVOTs, the best result so far (iter 5 at 339.95 GFLOP/s) still hasn't beaten the baseline (~350\u2013379 GFLOP/s). The current approach is clearly not working and the strategy needs a complete rethink.",
-  "suggestions": "Go back to basics. First, read the baseline shader and gpu_profile.json to understand the hardware limits (peak GFLOP/s, shared memory size, max workgroup size). The baseline already hits ~350\u2013380 GFLOP/s \u2014 that's the bar to beat. Try a classic tiled GEMM with a conservative 16\u00d716 workgroup and 16\u00d716 shared memory tiles, with correct barrier synchronization (one barrier per tile load, no races). Validate correctness first on size 256 before benchmarking. Avoid exotic techniques until a simple tiled version reliably beats naive. The target is \u226550% of peak theoretical GFLOP/s.",
-  "best_size": 2048,
-  "best_gflops": 281.53,
-  "best_efficiency": 0.0
-}
