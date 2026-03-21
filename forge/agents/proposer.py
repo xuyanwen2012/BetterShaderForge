@@ -65,10 +65,14 @@ def run_proposer(
             f"```glsl\n{champion.get('shader_source', 'N/A')}\n```"
         )
     else:
-        user_parts.append("\n## Current champion\nBaseline (naive shader) — no optimized champion yet.")
+        user_parts.append(
+            "\n## Current champion\nBaseline (naive shader) — no optimized champion yet."
+        )
 
     if round_reports:
-        user_parts.append("\n## Prior round reports\n" + _summarize_reports(round_reports))
+        user_parts.append(
+            "\n## Prior round reports\n" + _summarize_reports(round_reports)
+        )
 
     if lessons:
         recent = lessons[-5:]

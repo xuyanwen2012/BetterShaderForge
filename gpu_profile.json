@@ -1,0 +1,76 @@
+{
+  "device_name": "AMD Radeon 780M (RADV PHOENIX)",
+  "device_type": "integrated",
+  "vendor": "AMD",
+  "vendor_id": 4098,
+  "api_version": "1.4.305",
+  "driver_version": "25.0.7",
+  "vram_mb": 11219,
+  "compute": {
+    "max_workgroup_size": [1024, 1024, 1024],
+    "max_workgroup_invocations": 1024,
+    "max_workgroup_count": [4294967295, 65535, 65535],
+    "max_shared_memory_bytes": 65536,
+    "subgroup_size": 64,
+    "subgroup_supported_stages": 16383,
+    "subgroup_operations": ["basic", "vote", "arithmetic", "ballot", "shuffle", "shuffle_relative", "clustered", "quad"],
+    "compute_queue_family": 0,
+    "compute_queue_count": 1
+  },
+  "timestamp_period_ns": 10.0,
+  "type_support": {
+    "shader_float16": true,
+    "shader_int8": true,
+    "shader_int16": true,
+    "shader_int64": true,
+    "shader_float64": true,
+    "storage_buffer_16bit": true,
+    "storage_buffer_8bit": true
+  },
+  "cooperative_matrix": {
+    "supported": true,
+    "configurations": [
+      {"M": 16, "N": 16, "K": 16, "A": "float16", "B": "float16", "C": "float16", "Result": "float16", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "float16", "B": "float16", "C": "float32", "Result": "float32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "uint8", "B": "uint8", "C": "uint32", "Result": "uint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "uint8", "B": "uint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "uint8", "B": "uint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": true},
+      {"M": 16, "N": 16, "K": 16, "A": "uint8", "B": "sint8", "C": "uint32", "Result": "uint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "uint8", "B": "sint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "uint8", "B": "sint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": true},
+      {"M": 16, "N": 16, "K": 16, "A": "sint8", "B": "uint8", "C": "uint32", "Result": "uint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "sint8", "B": "uint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "sint8", "B": "uint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": true},
+      {"M": 16, "N": 16, "K": 16, "A": "sint8", "B": "sint8", "C": "uint32", "Result": "uint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "sint8", "B": "sint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": false},
+      {"M": 16, "N": 16, "K": 16, "A": "sint8", "B": "sint8", "C": "sint32", "Result": "sint32", "scope": "subgroup", "saturating": true}
+    ]
+  },
+  "relevant_extensions": {
+    "VK_KHR_cooperative_matrix": true,
+    "VK_KHR_shader_float16_int8": true,
+    "VK_KHR_16bit_storage": true,
+    "VK_KHR_8bit_storage": true,
+    "VK_KHR_shader_subgroup_extended_types": true,
+    "VK_KHR_shader_subgroup_rotate": true,
+    "VK_KHR_shader_atomic_int64": true,
+    "VK_KHR_spirv_1_4": true,
+    "VK_KHR_vulkan_memory_model": true,
+    "VK_KHR_zero_initialize_workgroup_memory": true,
+    "VK_KHR_buffer_device_address": true,
+    "VK_KHR_shader_integer_dot_product": true,
+    "VK_EXT_shader_atomic_float": true,
+    "VK_EXT_subgroup_size_control": true,
+    "VK_EXT_scalar_block_layout": true,
+    "VK_KHR_portability_subset": false,
+    "VK_KHR_shader_float_controls": true,
+    "VK_KHR_shader_float_controls2": true
+  },
+  "limits": {
+    "max_bound_descriptor_sets": 32,
+    "max_push_constants_size": 256,
+    "max_storage_buffer_range": 4294967295,
+    "max_per_stage_descriptor_storage_buffers": 8388606,
+    "non_coherent_atom_size": 64
+  }
+}

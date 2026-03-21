@@ -90,8 +90,10 @@ def run_analyst(
         exp_summaries.append(summary)
 
     # Champion info
-    champion_str = "Baseline (naive shader)" if not champion else (
-        f"{champion.get('name', '?')} at {champion.get('gflops', 0):.1f} GFLOP/s"
+    champion_str = (
+        "Baseline (naive shader)"
+        if not champion
+        else (f"{champion.get('name', '?')} at {champion.get('gflops', 0):.1f} GFLOP/s")
     )
 
     # Baseline summary

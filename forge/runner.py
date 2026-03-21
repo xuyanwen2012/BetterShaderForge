@@ -41,7 +41,9 @@ def run(config_path: str = "config.yaml"):
     profile_path = config.get("gpu_profile", "gpu_profile.json")
     if not Path(profile_path).exists():
         display.error(f"GPU profile not found: {profile_path}")
-        display.error("Run: cd tools/vkquery && just run --json > ../../gpu_profile.json")
+        display.error(
+            "Run: cd tools/vkquery && just run --json > ../../gpu_profile.json"
+        )
         return
     profile = json.loads(Path(profile_path).read_text())
     display.metric("GPU", profile.get("device_name", "unknown"))
@@ -72,8 +74,8 @@ def run(config_path: str = "config.yaml"):
     max_rounds = config.get("execution", {}).get("max_rounds", 5)
     champion = None  # None means baseline is champion
     phase = "explore"
-    round_reports = []      # analyst reports from each round
-    all_findings = []       # accumulated findings across rounds
+    round_reports = []  # analyst reports from each round
+    all_findings = []  # accumulated findings across rounds
 
     for round_num in range(max_rounds):
         round_dir = f"artifacts/round-{round_num:03d}"
@@ -88,8 +90,14 @@ def run(config_path: str = "config.yaml"):
         # === 1. Propose experiments ===
         display.phase("Proposer", f"Designing experiments (phase: {phase})...")
         proposal = run_proposer(
-            llm, foothold, profile, champion, round_reports, lessons,
-            round_num, phase,
+            llm,
+            foothold,
+            profile,
+            champion,
+            round_reports,
+            lessons,
+            round_num,
+            phase,
         )
         _save(round_dir, "proposal.json", proposal)
 
@@ -100,7 +108,9 @@ def run(config_path: str = "config.yaml"):
 
         display.metric("Experiments", len(experiments))
         for i, exp in enumerate(experiments):
-            display.dim(f"  [{i+1}] {exp.get('name', '?')}: {exp.get('variable_tested', '?')}")
+            display.dim(
+                f"  [{i+1}] {exp.get('name', '?')}: {exp.get('variable_tested', '?')}"
+            )
 
         # === 2. Code + Execute each experiment ===
         experiment_results = []
@@ -115,17 +125,27 @@ def run(config_path: str = "config.yaml"):
             )
 
             result = run_experiment(
-                llm, foothold, exp, profile, champion_source,
-                exp_dir, config, baseline_results,
+                llm,
+                foothold,
+                exp,
+                profile,
+                champion_source,
+                exp_dir,
+                config,
+                baseline_results,
             )
 
             # Save per-experiment artifacts
-            _save(exp_dir, "result.json", {
-                "experiment": result["experiment"],
-                "compile_ok": result["compile_ok"],
-                "retries": result["retries"],
-                "errors": result["errors"],
-            })
+            _save(
+                exp_dir,
+                "result.json",
+                {
+                    "experiment": result["experiment"],
+                    "compile_ok": result["compile_ok"],
+                    "retries": result["retries"],
+                    "errors": result["errors"],
+                },
+            )
             if result.get("metrics"):
                 _save(exp_dir, "metrics.json", result["metrics"])
             if result.get("comparison"):
@@ -134,13 +154,18 @@ def run(config_path: str = "config.yaml"):
             # Display result
             if result["compile_ok"] and result.get("metrics"):
                 ok_results = [
-                    r for r in result["metrics"].get("size_results", [])
+                    r
+                    for r in result["metrics"].get("size_results", [])
                     if r.get("status") == "ok"
                 ]
                 if ok_results:
                     best = max(ok_results, key=lambda r: r.get("gflops", 0))
                     gflops = best.get("gflops", 0)
-                    delta = ((gflops - baseline_gflops) / baseline_gflops * 100) if baseline_gflops > 0 else 0
+                    delta = (
+                        ((gflops - baseline_gflops) / baseline_gflops * 100)
+                        if baseline_gflops > 0
+                        else 0
+                    )
                     sign = "+" if delta > 0 else ""
                     display.metric(
                         f"  {exp_name}",
@@ -158,8 +183,14 @@ def run(config_path: str = "config.yaml"):
         # === 3. Analyst ===
         display.phase("Analyst", "Comparing all experiments...")
         report = run_analyst(
-            llm, foothold, experiment_results, champion, baseline_results,
-            all_findings, round_num, phase,
+            llm,
+            foothold,
+            experiment_results,
+            champion,
+            baseline_results,
+            all_findings,
+            round_num,
+            phase,
         )
         _save(round_dir, "analyst_report.json", report)
 
@@ -205,16 +236,24 @@ def run(config_path: str = "config.yaml"):
         round_reports.append(report)
 
         # Health file
-        _save(round_dir, "health.json", {
-            "round": round_num,
-            "phase": phase,
-            "timestamp": datetime.now().isoformat(),
-            "wall_time_sec": round(time.time() - round_start, 1),
-            "llm_cost_usd": llm.total_cost,
-            "num_experiments": len(experiments),
-            "champion": champion.get("name") if champion else "baseline",
-            "champion_gflops": champion.get("gflops", baseline_gflops) if champion else baseline_gflops,
-        })
+        _save(
+            round_dir,
+            "health.json",
+            {
+                "round": round_num,
+                "phase": phase,
+                "timestamp": datetime.now().isoformat(),
+                "wall_time_sec": round(time.time() - round_start, 1),
+                "llm_cost_usd": llm.total_cost,
+                "num_experiments": len(experiments),
+                "champion": champion.get("name") if champion else "baseline",
+                "champion_gflops": (
+                    champion.get("gflops", baseline_gflops)
+                    if champion
+                    else baseline_gflops
+                ),
+            },
+        )
 
         # Next direction
         next_dir = report.get("next_direction", "")
@@ -230,7 +269,9 @@ def run(config_path: str = "config.yaml"):
         display.separator()
 
     # --- Finalize ---
-    _finalize(champion, baseline_results, baseline_gflops, all_findings, round_reports, llm)
+    _finalize(
+        champion, baseline_results, baseline_gflops, all_findings, round_reports, llm
+    )
     _save_lessons(round_reports, all_findings)
 
     display.separator()
@@ -284,9 +325,7 @@ def _finalize(champion, baseline_results, baseline_gflops, findings, reports, ll
         "best_gflops": champion["gflops"] if champion else baseline_gflops,
         "champion_name": champion["name"] if champion else "baseline",
         "total_rounds": len(reports),
-        "total_experiments": sum(
-            len(r.get("experiments_ranked", [])) for r in reports
-        ),
+        "total_experiments": sum(len(r.get("experiments_ranked", [])) for r in reports),
         "findings": findings,
         "total_llm_cost_usd": llm.total_cost,
     }
@@ -314,10 +353,12 @@ def _save_lessons(reports: list[dict], findings: list[dict]):
     # High-confidence findings become lessons
     for f in findings:
         if f.get("confidence") == "high":
-            new_lessons.append({
-                "severity": "info",
-                "lesson": f"{f.get('variable', '?')}: {f.get('conclusion', '?')} — {f.get('evidence', '')}",
-            })
+            new_lessons.append(
+                {
+                    "severity": "info",
+                    "lesson": f"{f.get('variable', '?')}: {f.get('conclusion', '?')} — {f.get('evidence', '')}",
+                }
+            )
 
     if new_lessons:
         with open("lessons.jsonl", "a") as fh:

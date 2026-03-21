@@ -6,5 +6,9 @@ build:
 run: build
     ./build/vkquery
 
+query: build
+    ./build/vkquery --json > ../../gpu_profile.json
+    @echo "Wrote gpu_profile.json"
+
 clean:
     rm -rf build/
