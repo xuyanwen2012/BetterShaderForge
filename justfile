@@ -5,7 +5,6 @@ clean:
     rm -rf artifacts/
     rm -rf results/
     rm -f lessons.jsonl
-    rm -f gpu_profile.json
     rm -f harness/shaders/metrics_baseline_*.json
     rm -f harness/shaders/matmul_naive.comp.spv
     @echo "Cleaned all generated artifacts."

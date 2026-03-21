@@ -22,7 +22,6 @@ import yaml
 
 from . import display
 from .llm import LLM, load_prompt
-from .gpu_profile import detect_gpu_profile, save_profile, load_profile
 from .executor import execute_variant, compare_vs_baseline
 from .agents.proposer import run_proposer
 from .agents.coder_executor import run_experiment
@@ -38,15 +37,13 @@ def run(config_path: str = "config.yaml"):
     display.banner("ShaderForge")
     display.metric("Project", config.get("project", {}).get("name", "unnamed"))
 
-    # GPU profile
-    profile_path = "gpu_profile.json"
+    # GPU profile (user provides gpu_profile.json via tools/vkquery)
+    profile_path = config.get("gpu_profile", "gpu_profile.json")
     if not Path(profile_path).exists():
-        display.phase("GPU", "Detecting...")
-        harness_bin = config.get("harness", {}).get("binary")
-        profile = detect_gpu_profile(harness_bin)
-        save_profile(profile, profile_path)
-    else:
-        profile = load_profile(profile_path)
+        display.error(f"GPU profile not found: {profile_path}")
+        display.error("Run: cd tools/vkquery && just run --json > ../../gpu_profile.json")
+        return
+    profile = json.loads(Path(profile_path).read_text())
     display.metric("GPU", profile.get("device_name", "unknown"))
 
     # LLM
