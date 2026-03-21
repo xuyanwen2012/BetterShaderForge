@@ -1,11 +1,15 @@
 """
-ShaderForge Runner — the main orchestration loop.
+ShaderForge Runner — round-based optimization loop.
 
-    foothold.md → [Proposer → Coder → Execute → Reporter → Decision] → repeat
+    foothold.md → [Proposer → Coder+Exec (×N) → Analyst] → repeat
 
-This is a deterministic loop. The LLM provides intelligence at each node,
-but the sequencing is fixed. ITERATE loops back to Proposer; PIVOT resets
-the hypothesis; DONE exits with the best artifacts.
+Each round:
+  1. Proposer designs 3-5 experiments (controlled, isolating variables)
+  2. Coder+Executor implements & benchmarks each experiment
+  3. Analyst compares all results, updates champion, extracts findings
+  4. Feed findings into the next round
+
+Phases: explore → focus → polish
 """
 
 import json
@@ -16,12 +20,13 @@ from pathlib import Path
 
 import yaml
 
+from . import display
 from .llm import LLM, load_prompt
 from .gpu_profile import detect_gpu_profile, save_profile, load_profile
 from .executor import execute_variant, compare_vs_baseline
 from .agents.proposer import run_proposer
-from .agents.shader_coder import run_coder
-from .agents.reporter import run_reporter
+from .agents.coder_executor import run_experiment
+from .agents.analyst import run_analyst
 
 
 def run(config_path: str = "config.yaml"):
@@ -30,183 +35,216 @@ def run(config_path: str = "config.yaml"):
     foothold = Path("foothold.md").read_text()
 
     # --- Init ---
-    print("=== ShaderForge ===")
-    print(f"Project: {config.get('project', {}).get('name', 'unnamed')}")
+    display.banner("ShaderForge")
+    display.metric("Project", config.get("project", {}).get("name", "unnamed"))
 
     # GPU profile
     profile_path = "gpu_profile.json"
     if not Path(profile_path).exists():
-        print("Detecting GPU...")
+        display.phase("GPU", "Detecting...")
         harness_bin = config.get("harness", {}).get("binary")
         profile = detect_gpu_profile(harness_bin)
         save_profile(profile, profile_path)
     else:
         profile = load_profile(profile_path)
-    print(f"GPU: {profile.get('device_name', 'unknown')}")
+    display.metric("GPU", profile.get("device_name", "unknown"))
 
     # LLM
-    llm = LLM(config["llm"])
+    llm = LLM(config.get("llm", {}))
 
     # Baseline measurement
+    display.phase("Baseline", "Measuring...")
     baseline_results = _measure_baseline(config, profile)
     if not baseline_results:
-        print("ERROR: Baseline measurement failed. Fix harness before running.")
+        display.error("Baseline measurement failed. Fix harness before running.")
         return
 
-    print(f"Baseline: {_best_gflops(baseline_results):.1f} GFLOP/s (best across sizes)")
+    baseline_gflops = _best_gflops(baseline_results)
+    display.metric("Baseline", f"{baseline_gflops:.1f}", "GFLOP/s")
+
+    # Load baseline shader source as initial champion source
+    baseline_shader_path = config["harness"]["baseline_shader"]
+    baseline_source = Path(baseline_shader_path).read_text()
 
     # Load lessons from prior runs
     lessons = _load_lessons()
+    if lessons:
+        display.dim(f"Loaded {len(lessons)} lessons from prior runs")
 
-    # --- Main loop ---
-    history = []
-    max_iter = config.get("execution", {}).get("max_iterations", 10)
-    best_ever = {
-        "gflops": _best_gflops(baseline_results),
-        "iteration": -1,
-        "shader": None,
-    }
-    pivot_count = 0
+    # --- State ---
+    max_rounds = config.get("execution", {}).get("max_rounds", 5)
+    champion = None  # None means baseline is champion
+    phase = "explore"
+    round_reports = []      # analyst reports from each round
+    all_findings = []       # accumulated findings across rounds
 
-    for iteration in range(max_iter):
-        iter_dir = f"artifacts/iter-{iteration:03d}"
-        Path(iter_dir).mkdir(parents=True, exist_ok=True)
-        start_time = time.time()
+    for round_num in range(max_rounds):
+        round_dir = f"artifacts/round-{round_num:03d}"
+        Path(round_dir).mkdir(parents=True, exist_ok=True)
+        round_start = time.time()
 
-        print(f"\n--- Iteration {iteration} (pivot epoch {pivot_count}) ---")
+        display.round_header(round_num, phase)
 
-        # 1. Propose
-        print("  [Proposer] Generating experiment plan...")
-        plan = run_proposer(llm, foothold, profile, history, lessons, iteration)
-        _save(iter_dir, "plan.json", plan)
-        print(f"  Strategy: {plan.get('optimization_strategy', '?')}")
+        # Determine champion source for this round
+        champion_source = champion["shader_source"] if champion else baseline_source
 
-        # 2. Code
-        print("  [Coder] Generating GLSL shader...")
-        baseline_src = Path(config["harness"]["baseline_shader"]).read_text()
-        coder_result = run_coder(
-            llm, foothold, plan, profile, baseline_src, iter_dir, config
+        # === 1. Propose experiments ===
+        display.phase("Proposer", f"Designing experiments (phase: {phase})...")
+        proposal = run_proposer(
+            llm, foothold, profile, champion, round_reports, lessons,
+            round_num, phase,
         )
-        _save(
-            iter_dir,
-            "coder_result.json",
-            {
-                "ok": coder_result["ok"],
-                "retries": coder_result["retries"],
-                "errors": coder_result["errors"],
-            },
-        )
+        _save(round_dir, "proposal.json", proposal)
 
-        if not coder_result["ok"]:
-            print(f"  [Coder] FAILED after {coder_result['retries']} retries")
-            report = {
-                "verdict": "ITERATE",
-                "findings": "Shader failed to compile",
-                "reasoning": f"Compile errors: {coder_result['errors']}",
-                "suggestions": "Simplify the approach or fix the specific compilation errors",
-            }
-            _save(iter_dir, "report.json", report)
-            _save_health(iter_dir, iteration, start_time, llm, coder_result, [], report)
-            history.append(_history_entry(iteration, pivot_count, plan, [], report, []))
-            continue
+        experiments = proposal.get("experiments", [])
+        if not experiments:
+            display.error("Proposer returned no experiments. Stopping.")
+            break
 
-        print(f"  [Coder] OK (retries: {coder_result['retries']})")
+        display.metric("Experiments", len(experiments))
+        for i, exp in enumerate(experiments):
+            display.dim(f"  [{i+1}] {exp.get('name', '?')}: {exp.get('variable_tested', '?')}")
 
-        # 3. Execute
-        print("  [Executor] Running on GPU...")
-        variant_result = execute_variant(
-            coder_result["glsl_path"],
-            plan.get("optimization_strategy", "variant"),
-            config,
-        )
-        _save(iter_dir, "metrics.json", variant_result.to_dict())
+        # === 2. Code + Execute each experiment ===
+        experiment_results = []
+        for i, exp in enumerate(experiments):
+            exp_name = exp.get("name", f"exp_{i}")
+            exp_dir = f"{round_dir}/{exp_name}"
+            Path(exp_dir).mkdir(parents=True, exist_ok=True)
 
-        ok_results = [r for r in variant_result.size_results if r.get("status") == "ok"]
-        if ok_results:
-            best = max(ok_results, key=lambda r: r.get("gflops", 0))
-            print(
-                f"  Best: {best.get('gflops', 0):.1f} GFLOP/s at size {best.get('size')}"
+            display.phase(
+                f"Experiment {i+1}/{len(experiments)}",
+                f"{exp_name} — {exp.get('variable_tested', '?')}",
             )
-        else:
-            print("  No successful measurements")
 
-        if variant_result.sanity_warnings:
-            print(f"  Warnings: {variant_result.sanity_warnings}")
+            result = run_experiment(
+                llm, foothold, exp, profile, champion_source,
+                exp_dir, config, baseline_results,
+            )
 
-        # 4. Compare vs baseline
-        comparison = compare_vs_baseline(variant_result.size_results, baseline_results)
-        _save(iter_dir, "comparison.json", comparison)
+            # Save per-experiment artifacts
+            _save(exp_dir, "result.json", {
+                "experiment": result["experiment"],
+                "compile_ok": result["compile_ok"],
+                "retries": result["retries"],
+                "errors": result["errors"],
+            })
+            if result.get("metrics"):
+                _save(exp_dir, "metrics.json", result["metrics"])
+            if result.get("comparison"):
+                _save(exp_dir, "comparison.json", result["comparison"])
 
-        # 5. Report
-        print("  [Reporter] Analyzing results...")
-        report = run_reporter(
-            llm,
-            foothold,
-            plan,
-            variant_result.to_dict(),
-            baseline_results,
-            comparison,
-            variant_result.sanity_warnings,
-            history,
-            iteration,
+            # Display result
+            if result["compile_ok"] and result.get("metrics"):
+                ok_results = [
+                    r for r in result["metrics"].get("size_results", [])
+                    if r.get("status") == "ok"
+                ]
+                if ok_results:
+                    best = max(ok_results, key=lambda r: r.get("gflops", 0))
+                    gflops = best.get("gflops", 0)
+                    delta = ((gflops - baseline_gflops) / baseline_gflops * 100) if baseline_gflops > 0 else 0
+                    sign = "+" if delta > 0 else ""
+                    display.metric(
+                        f"  {exp_name}",
+                        f"{gflops:.1f} GFLOP/s ({sign}{delta:.1f}% vs baseline)",
+                    )
+                else:
+                    display.warn(f"  {exp_name}: no successful measurements")
+            elif not result["compile_ok"]:
+                display.error(f"  {exp_name}: compile failed")
+            else:
+                display.warn(f"  {exp_name}: no metrics")
+
+            experiment_results.append(result)
+
+        # === 3. Analyst ===
+        display.phase("Analyst", "Comparing all experiments...")
+        report = run_analyst(
+            llm, foothold, experiment_results, champion, baseline_results,
+            all_findings, round_num, phase,
         )
-        _save(iter_dir, "report.json", report)
+        _save(round_dir, "analyst_report.json", report)
+
+        # Display findings
+        for f in report.get("findings", []):
+            display.metric(
+                f"  {f.get('variable', '?')}",
+                f"{f.get('conclusion', '?')} [{f.get('confidence', '?')}]",
+            )
+
+        # === 4. Update state ===
+
+        # Update champion
+        new_champ = report.get("new_champion")
+        if new_champ and new_champ.get("name"):
+            # Find the experiment result that matches
+            for r in experiment_results:
+                if r["experiment"].get("name") == new_champ["name"]:
+                    champion = {
+                        "name": new_champ["name"],
+                        "gflops": new_champ.get("gflops", 0),
+                        "shader_source": r.get("shader_source", champion_source),
+                        "round": round_num,
+                    }
+                    display.success(
+                        f"New champion: {champion['name']} "
+                        f"({champion['gflops']:.1f} GFLOP/s)"
+                    )
+                    break
+
+        # Update phase
+        new_phase = report.get("phase", phase)
+        if new_phase != phase:
+            display.warn(f"Phase transition: {phase} → {new_phase}")
+            display.dim(f"  Reason: {report.get('phase_reasoning', '?')}")
+            phase = new_phase
+
+        # Accumulate findings
+        for f in report.get("findings", []):
+            all_findings.append(f)
+
+        # Save round report
+        round_reports.append(report)
 
         # Health file
-        _save_health(
-            iter_dir,
-            iteration,
-            start_time,
-            llm,
-            coder_result,
-            variant_result.sanity_warnings,
-            report,
-        )
+        _save(round_dir, "health.json", {
+            "round": round_num,
+            "phase": phase,
+            "timestamp": datetime.now().isoformat(),
+            "wall_time_sec": round(time.time() - round_start, 1),
+            "llm_cost_usd": llm.total_cost,
+            "num_experiments": len(experiments),
+            "champion": champion.get("name") if champion else "baseline",
+            "champion_gflops": champion.get("gflops", baseline_gflops) if champion else baseline_gflops,
+        })
 
-        # Track best ever
-        if ok_results:
-            iter_best = max(r.get("gflops", 0) for r in ok_results)
-            if iter_best > best_ever["gflops"]:
-                best_ever = {
-                    "gflops": iter_best,
-                    "iteration": iteration,
-                    "shader": coder_result["glsl_path"],
-                }
+        # Next direction
+        next_dir = report.get("next_direction", "")
+        if next_dir:
+            display.dim(f"Next direction: {next_dir}")
 
-        # History
-        entry = _history_entry(
-            iteration,
-            pivot_count,
-            plan,
-            variant_result.size_results,
-            report,
-            variant_result.sanity_warnings,
-        )
-        if ok_results:
-            entry["best_gflops"] = max(r.get("gflops", 0) for r in ok_results)
-        history.append(entry)
-
-        # 6. Decision
-        verdict = report.get("verdict", "ITERATE")
-        print(f"  Verdict: {verdict}")
-        print(f"  Reasoning: {report.get('reasoning', '')[:120]}...")
-
-        if verdict == "DONE":
-            print(f"\n=== DONE at iteration {iteration} ===")
+        # Check stop
+        if report.get("stop_recommendation"):
+            display.banner(f"DONE at round {round_num}")
+            display.dim(f"Reason: {report.get('stop_reason', 'success criteria met')}")
             break
-        elif verdict == "PIVOT":
-            pivot_count += 1
-            print(f"  Pivoting — new direction (epoch {pivot_count})")
+
+        display.separator()
 
     # --- Finalize ---
-    _finalize(history, best_ever, baseline_results, llm)
-    _save_lessons(history)
+    _finalize(champion, baseline_results, baseline_gflops, all_findings, round_reports, llm)
+    _save_lessons(round_reports, all_findings)
 
-    print(
-        f"\nBest ever: {best_ever['gflops']:.1f} GFLOP/s (iter {best_ever['iteration']})"
+    display.separator()
+    final_gflops = champion["gflops"] if champion else baseline_gflops
+    display.metric(
+        "Best ever",
+        f"{final_gflops:.1f} GFLOP/s",
+        f"(champion: {champion['name']})" if champion else "(baseline)",
     )
-    print(f"LLM tokens used: {llm.total_tokens}")
-    print("Artifacts in: artifacts/")
+    display.cost_summary(llm.total_cost)
+    display.dim("Artifacts in: artifacts/")
 
 
 def _measure_baseline(config: dict, profile: dict) -> list[dict]:
@@ -216,10 +254,9 @@ def _measure_baseline(config: dict, profile: dict) -> list[dict]:
 
     result = execute_variant(baseline_glsl, "baseline", config)
     if not result.compile_ok:
-        print(f"Baseline compile failed: {result.compile_errors}")
+        display.error(f"Baseline compile failed: {result.compile_errors}")
         return []
 
-    # Save baseline results
     Path("artifacts").mkdir(exist_ok=True)
     _save("artifacts", "baseline_metrics.json", result.to_dict())
 
@@ -237,50 +274,24 @@ def _save(directory: str, filename: str, data):
     path.write_text(json.dumps(data, indent=2, default=str))
 
 
-def _save_health(iter_dir, iteration, start_time, llm, coder_result, warnings, report):
-    health = {
-        "iteration": iteration,
-        "timestamp": datetime.now().isoformat(),
-        "wall_time_sec": round(time.time() - start_time, 1),
-        "llm_tokens_total": llm.total_tokens,
-        "coder_retries": coder_result.get("retries", 0),
-        "compile_ok": coder_result.get("ok", False),
-        "sanity_warnings": warnings,
-        "verdict": report.get("verdict", "?"),
-    }
-    _save(iter_dir, "health.json", health)
-
-
-def _history_entry(iteration, pivot_count, plan, size_results, report, warnings):
-    return {
-        "iteration": iteration,
-        "pivot_epoch": pivot_count,
-        "plan": {
-            "hypothesis": plan.get("hypothesis"),
-            "optimization_strategy": plan.get("optimization_strategy"),
-        },
-        "size_results": size_results,
-        "verdict": report.get("verdict"),
-        "suggestions": report.get("suggestions"),
-        "sanity_warnings": warnings,
-    }
-
-
-def _finalize(history, best_ever, baseline_results, llm):
+def _finalize(champion, baseline_results, baseline_gflops, findings, reports, llm):
     """Copy best shader to results/ directory."""
     results_dir = Path("results")
     results_dir.mkdir(exist_ok=True)
 
-    if best_ever.get("shader") and Path(best_ever["shader"]).exists():
-        shutil.copy2(best_ever["shader"], results_dir / "best_shader.comp.glsl")
+    if champion and champion.get("shader_source"):
+        (results_dir / "best_shader.comp.glsl").write_text(champion["shader_source"])
 
     summary = {
-        "baseline_best_gflops": _best_gflops(baseline_results),
-        "best_gflops": best_ever["gflops"],
-        "best_iteration": best_ever["iteration"],
-        "total_iterations": len(history),
-        "pivot_count": max((h.get("pivot_epoch", 0) for h in history), default=0),
-        "total_llm_tokens": llm.total_tokens,
+        "baseline_best_gflops": baseline_gflops,
+        "best_gflops": champion["gflops"] if champion else baseline_gflops,
+        "champion_name": champion["name"] if champion else "baseline",
+        "total_rounds": len(reports),
+        "total_experiments": sum(
+            len(r.get("experiments_ranked", [])) for r in reports
+        ),
+        "findings": findings,
+        "total_llm_cost_usd": llm.total_cost,
     }
     _save("results", "summary.json", summary)
 
@@ -299,25 +310,22 @@ def _load_lessons() -> list[dict]:
     return lessons
 
 
-def _save_lessons(history: list[dict]):
+def _save_lessons(reports: list[dict], findings: list[dict]):
     """Extract lessons from this run and append to global lessons file."""
     new_lessons = []
-    for entry in history:
-        if entry.get("verdict") == "PIVOT":
-            new_lessons.append(
-                {
-                    "severity": "warning",
-                    "lesson": f"Strategy '{entry['plan'].get('optimization_strategy')}' "
-                    f"did not work: {entry.get('suggestions', 'no details')}",
-                }
-            )
-        for w in entry.get("sanity_warnings", []):
-            new_lessons.append({"severity": "error", "lesson": w})
+
+    # High-confidence findings become lessons
+    for f in findings:
+        if f.get("confidence") == "high":
+            new_lessons.append({
+                "severity": "info",
+                "lesson": f"{f.get('variable', '?')}: {f.get('conclusion', '?')} — {f.get('evidence', '')}",
+            })
 
     if new_lessons:
-        with open("lessons.jsonl", "a") as f:
-            for l in new_lessons:
-                f.write(json.dumps(l) + "\n")
+        with open("lessons.jsonl", "a") as fh:
+            for lesson in new_lessons:
+                fh.write(json.dumps(lesson) + "\n")
 
 
 if __name__ == "__main__":

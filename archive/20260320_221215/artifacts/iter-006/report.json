@@ -1,0 +1,9 @@
+{
+  "findings": "Iteration 6 is a severe regression. The variant achieves only 59-100 GFLOP/s across tested sizes, compared to the baseline's 172-379 GFLOP/s \u2014 a 42-84% performance degradation. The 4096 size timed out entirely. The dispatch times also show extreme variance with suspicious outlier patterns (e.g., occasional ~130-650\u03bcs times interspersed with normal times, suggesting measurement artifacts from incomplete dispatches or synchronization issues). The best result in this iteration (100.31 GFLOP/s at size 256) is worse than even iteration 1's best. Whatever strategy was attempted here is fundamentally broken from a performance standpoint, though correctness is maintained.",
+  "verdict": "PIVOT",
+  "reasoning": "Every size shows statistically significant degradation vs baseline (p=0.0), with losses ranging from -42% to -84%. This is the worst-performing iteration in the entire history. The previous best was iter 5 at 339.95 GFLOP/s, and this iteration peaks at only 100.31 GFLOP/s. The 4096 timeout and the wild timing variance (std often 30-50% of mean) suggest the shader has serious occupancy or memory access pattern problems. There is nothing salvageable in this approach.",
+  "suggestions": "Revert to the iteration 5 shader as the starting point \u2014 it achieved 339.95 GFLOP/s, which is close to the baseline's best of 379 GFLOP/s. From there, focus on a classic tiled GEMM with shared memory: use a 16\u00d716 workgroup, 32\u00d732 or 64\u00d764 output tile, load tiles of A and B into shared memory with coalesced loads, and accumulate in registers. Keep it simple \u2014 avoid overly aggressive register tiling or complex vectorization that may have caused the regression here. Also check gpu_profile.json for peak GFLOP/s to calibrate the 50% efficiency target, since the reported efficiency is 0.0 (looks like peak_gflops is not being read correctly).",
+  "best_size": 256,
+  "best_gflops": 100.31,
+  "best_efficiency": 0.0
+}

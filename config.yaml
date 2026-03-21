@@ -22,8 +22,8 @@ profiler:
   renderdoc_capture: false # manual deep-dive — Tier 3
 
 execution:
-  max_iterations: 10
-  max_coder_retries: 3 # inner repair loop
+  max_rounds: 5 # number of propose-code-analyze rounds
+  max_coder_retries: 3 # inner compile-repair loop per experiment
   timeout_sec: 120 # per problem-size run
   glslang_path: "glslangValidator"
   spirv_reflect_path: "spirv-reflect" # optional, for binding checks

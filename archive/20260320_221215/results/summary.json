@@ -1,0 +1,8 @@
+{
+  "baseline_best_gflops": 379.44,
+  "best_gflops": 621.2,
+  "best_iteration": 9,
+  "total_iterations": 10,
+  "pivot_count": 8,
+  "total_llm_cost_usd": 1.5787562499999999
+}

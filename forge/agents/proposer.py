@@ -1,6 +1,9 @@
 """
-Proposer agent — reads the research goal, GPU profile, and history of
-prior iterations, then proposes the next shader optimization to try.
+Proposer agent — designs multiple experiments per round.
+
+Reads the research goal, GPU profile, champion shader, and prior round
+reports, then proposes 3-5 controlled experiments that each isolate
+one variable.
 """
 
 import json
@@ -13,22 +16,36 @@ def run_proposer(
     llm: LLM,
     foothold: str,
     gpu_profile: dict,
-    history: list[dict],
+    champion: dict | None,
+    round_reports: list[dict],
     lessons: list[dict],
-    iteration: int,
+    round_num: int,
+    phase: str = "explore",
 ) -> dict:
     """
-    Propose the next experiment.
+    Propose a batch of experiments for this round.
+
+    Args:
+        champion: {"shader_source": str, "gflops": float, "name": str} or None
+        round_reports: list of analyst reports from prior rounds
+        phase: "explore" | "focus" | "polish"
 
     Returns:
         {
-            "hypothesis": "Tiling with 16x16 tiles and shared memory preload...",
-            "optimization_strategy": "shared_memory_tiling",
-            "workgroup_size": [16, 16, 1],
-            "tile_size": 16,
-            "key_changes": ["Add shared memory tile", "Use barrier synchronization"],
-            "expected_improvement": "~2-3x over naive at large sizes",
-            "risk": "May not help at small sizes due to overhead"
+            "phase": "explore",
+            "reasoning": "...",
+            "experiments": [
+                {
+                    "name": "tile_16x16",
+                    "hypothesis": "...",
+                    "variable_tested": "tile_size",
+                    "workgroup_size": [16, 16, 1],
+                    "tile_size": 16,
+                    "key_changes": [...],
+                    "expected_outcome": "..."
+                },
+                ...
+            ]
         }
     """
     system = load_prompt("prompts/proposer.md")
@@ -36,49 +53,67 @@ def run_proposer(
     user_parts = [
         "## Research goal\n" + foothold,
         "\n## GPU profile\n```json\n" + json.dumps(gpu_profile, indent=2) + "\n```",
-        f"\n## Iteration {iteration}",
+        f"\n## Round {round_num}",
+        f"\n## Current phase: {phase}",
     ]
 
-    if history:
-        # Summarize prior iterations (keep token count reasonable)
-        summary = _summarize_history(history)
-        user_parts.append("\n## Prior iterations\n" + summary)
+    if champion:
+        user_parts.append(
+            f"\n## Current champion\n"
+            f"Name: {champion.get('name', 'baseline')}\n"
+            f"Best GFLOP/s: {champion.get('gflops', 0):.1f}\n"
+            f"```glsl\n{champion.get('shader_source', 'N/A')}\n```"
+        )
+    else:
+        user_parts.append("\n## Current champion\nBaseline (naive shader) — no optimized champion yet.")
+
+    if round_reports:
+        user_parts.append("\n## Prior round reports\n" + _summarize_reports(round_reports))
 
     if lessons:
-        recent = lessons[-5:]  # Last 5 lessons
+        recent = lessons[-5:]
         user_parts.append(
             "\n## Lessons from prior runs\n"
             + "\n".join(f"- [{l['severity']}] {l['lesson']}" for l in recent)
         )
 
     user = "\n".join(user_parts)
-    return llm.call_json(system, user)
+    result = llm.call_json(system, user)
+
+    # Ensure experiments list exists
+    if "experiments" not in result or not isinstance(result.get("experiments"), list):
+        result = {
+            "phase": phase,
+            "reasoning": result.get("reasoning", ""),
+            "experiments": [result] if "name" in result else [],
+        }
+
+    return result
 
 
-def _summarize_history(history: list[dict]) -> str:
-    """Condense iteration history to avoid blowing context window."""
+def _summarize_reports(reports: list[dict]) -> str:
+    """Condense prior analyst reports for context."""
     lines = []
-    for entry in history:
-        verdict = entry.get("verdict", "?")
-        plan = entry.get("plan", {})
-        hypothesis = plan.get("hypothesis", "unknown")
+    for i, report in enumerate(reports):
+        champion_info = report.get("new_champion", {})
+        champion_name = champion_info.get("name") if champion_info else "none"
+        champion_gflops = champion_info.get("gflops", "?") if champion_info else "?"
 
-        # Summarize best result
-        size_results = entry.get("size_results", [])
-        ok_results = [r for r in size_results if r.get("status") == "ok"]
-        if ok_results:
-            best = max(ok_results, key=lambda r: r.get("gflops", 0))
-            perf = (
-                f"best: {best.get('gflops', 0):.1f} GFLOP/s at size {best.get('size')}"
+        findings = report.get("findings", [])
+        finding_strs = []
+        for f in findings[:3]:  # top 3 findings
+            finding_strs.append(
+                f"  - {f.get('variable', '?')}: {f.get('conclusion', '?')} "
+                f"(confidence: {f.get('confidence', '?')})"
             )
-        else:
-            perf = "no successful measurements"
-
-        warnings = entry.get("sanity_warnings", [])
-        warn_str = f" | warnings: {warnings}" if warnings else ""
 
         lines.append(
-            f"- Iter {entry.get('iteration', '?')}: {hypothesis} → {verdict} ({perf}{warn_str})"
+            f"Round {i}: champion={champion_name} ({champion_gflops} GFLOP/s), "
+            f"phase={report.get('phase', '?')}"
         )
+        lines.extend(finding_strs)
+        next_dir = report.get("next_direction", "")
+        if next_dir:
+            lines.append(f"  → Next: {next_dir}")
 
     return "\n".join(lines)

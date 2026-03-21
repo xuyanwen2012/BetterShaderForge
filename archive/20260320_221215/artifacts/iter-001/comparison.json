@@ -1,0 +1,30 @@
+{
+  "256": {
+    "baseline_gflops": 172.07,
+    "variant_gflops": 6.47,
+    "delta_pct": -96.24,
+    "statistically_significant": false,
+    "p_value": 0.148011
+  },
+  "512": {
+    "baseline_gflops": 350.2,
+    "variant_gflops": 12.67,
+    "delta_pct": -96.38,
+    "statistically_significant": true,
+    "p_value": 8.5e-05
+  },
+  "1024": {
+    "baseline_gflops": 379.44,
+    "variant_gflops": 28.08,
+    "delta_pct": -92.6,
+    "statistically_significant": true,
+    "p_value": 0.0
+  },
+  "2048": {
+    "baseline_gflops": 348.9,
+    "variant_gflops": 96.21,
+    "delta_pct": -72.42,
+    "statistically_significant": true,
+    "p_value": 0.0
+  }
+}

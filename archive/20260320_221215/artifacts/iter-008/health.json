@@ -1,0 +1,10 @@
+{
+  "iteration": 8,
+  "timestamp": "2026-03-20T18:34:42.014457",
+  "wall_time_sec": 223.4,
+  "llm_cost_usd": 1.4276449999999998,
+  "coder_retries": 0,
+  "compile_ok": true,
+  "sanity_warnings": [],
+  "verdict": "PIVOT"
+}
