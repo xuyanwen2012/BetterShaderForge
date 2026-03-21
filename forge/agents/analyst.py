@@ -79,7 +79,6 @@ def run_analyst(
             summary["vs_baseline"] = {
                 size: {
                     "delta_pct": cmp.get("delta_pct", 0),
-                    "significant": cmp.get("statistically_significant", False),
                 }
                 for size, cmp in r["comparison"].items()
             }

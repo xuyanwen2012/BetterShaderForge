@@ -8,14 +8,12 @@ on RDNA3 (AMD Radeon 780M).
 
 ### Baseline
 
-The baseline shader is in `harness/shaders/matmul_naive.comp.glsl`.
-It uses a straightforward triple-loop with one element per invocation.
+The baseline shader is `harness/shaders/vk_coopmat_perf_shmem.comp`.
 
 ### Success criteria
 
 - Maximize GFLOP/s across all problem sizes
-- Improvement must be statistically significant (p < 0.05)
-- Shader must produce correct results (max element-wise error < 1e-3)
+- Shader must produce correct results (exact comparison with CPU reference)
 
 ### Constraints
 

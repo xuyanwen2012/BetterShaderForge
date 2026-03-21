@@ -79,10 +79,8 @@ uv run shaderforge
              │   │      → metrics.json             │
              │   │              │                  │
              │   │   d. POST-PROCESS               │
-             │   │      compare vs baseline         │
              │   │      sanity checks              │
              │   │      compare vs baseline        │
-             │   │      (paired t-test)            │
              │   └─────────────┬──────────────────┘
              │                 │
              │   ┌─────────────▼──────────┐
@@ -147,7 +145,7 @@ Phase transitions are decided by the Analyst based on confidence in findings.
 ```
 shaderforge/
 ├── foothold.md                    # Research goal (you write this)
-├── config.yaml                    # LLM, harness settings, peak GFLOP/s
+├── config.yaml                    # LLM, harness settings
 ├── gpu_profile.json               # Auto-generated via tools/vkquery
 │
 ├── harness/                       # Vulkan benchmark harness (C++)
@@ -155,7 +153,7 @@ shaderforge/
 │   ├── shader_bench.cpp
 │   ├── CMakeLists.txt
 │   └── shaders/
-│       └── matmul_naive.comp.glsl # Baseline shader
+│       └── vk_coopmat_perf_shmem.comp # Baseline shader
 │
 ├── forge/                         # Python framework
 │   ├── runner.py                  # Main loop + resume
