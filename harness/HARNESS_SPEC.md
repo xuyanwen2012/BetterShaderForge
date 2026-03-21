@@ -54,9 +54,6 @@ flops_per_dispatch = 2 * M * N * K    (multiply-add = 2 ops)
 gflops = flops_per_dispatch / (mean_time_us * 1000)
 ```
 
-Efficiency is computed by the Python framework using `peak_theoretical_gflops`
-from `config.yaml`.
-
 ## Vulkan setup requirements
 
 ### Descriptor set layout

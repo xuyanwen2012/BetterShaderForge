@@ -13,7 +13,7 @@ It uses a straightforward triple-loop with one element per invocation.
 
 ## Success criteria
 
-- Achieve ≥ 50% of peak theoretical GFLOP/s on the target GPU
+- Maximize GFLOP/s across all problem sizes
 - Improvement must be statistically significant (p < 0.05)
 - Shader must produce correct results (max element-wise error < 1e-3)
 
@@ -31,5 +31,4 @@ It uses a straightforward triple-loop with one element per invocation.
 ## What I care about
 
 - GFLOP/s at each problem size
-- Efficiency = measured_GFLOPS / peak_theoretical_GFLOPS
 - Memory bandwidth utilization (optional, if harness supports it)

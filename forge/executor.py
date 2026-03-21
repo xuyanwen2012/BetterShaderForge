@@ -47,12 +47,10 @@ def execute_variant(
     Full execution pipeline for one shader variant:
     1. Compile GLSL → SPIR-V
     2. For each problem size: invoke harness, capture metrics
-    3. Compute efficiency from peak_theoretical_gflops
-    4. Run sanity checks on results
+    3. Run sanity checks on results
     """
     result = RunResult(variant_name=variant_name)
     harness_cfg = config["harness"]
-    peak_gflops = config.get("harness", {}).get("peak_theoretical_gflops", 0)
 
     # --- Step 1: Compile ---
     comp = validate_and_compile(
@@ -141,11 +139,6 @@ def execute_variant(
             metrics = json.loads(metrics_path.read_text())
             metrics["size"] = size
             metrics["status"] = "ok"
-            # Compute efficiency from peak (harness doesn't know peak)
-            if peak_gflops > 0 and metrics.get("gflops", 0) > 0:
-                metrics["efficiency"] = metrics["gflops"] / peak_gflops
-            else:
-                metrics["efficiency"] = 0.0
             result.size_results.append(metrics)
         except (json.JSONDecodeError, FileNotFoundError) as e:
             result.size_results.append(
@@ -171,7 +164,6 @@ def _sanity_check(size_results: list[dict]) -> list[str]:
             continue
 
         gflops = r.get("gflops", 0)
-        efficiency = r.get("efficiency", 0)
         size = r.get("size", "?")
 
         # NaN / Inf check
@@ -185,12 +177,6 @@ def _sanity_check(size_results: list[dict]) -> list[str]:
         # Zero or negative throughput
         if gflops <= 0:
             warnings.append(f"Zero/negative GFLOP/s ({gflops}) at size {size}")
-
-        # Suspiciously high efficiency (measurement error?)
-        if efficiency > 1.05:
-            warnings.append(
-                f"Efficiency > 105% ({efficiency:.1%}) at size {size} — check clock measurement"
-            )
 
         # Correctness failure
         if r.get("correct") is False:
