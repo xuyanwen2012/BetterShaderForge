@@ -1,0 +1,11 @@
+[project]
+name = "shaderforge"
+version = "0.1.0"
+description = "Agentic framework for automating GPU compute shader optimization"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml",
+]
+
+[project.scripts]
+shaderforge = "forge.runner:run"

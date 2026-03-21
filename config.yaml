@@ -1,0 +1,37 @@
+# ShaderForge configuration
+
+project:
+  name: "matmul-opt"
+
+llm:
+  model: "opus"                             # claude CLI model name
+
+harness:
+  binary: "./harness/build/shader_bench"    # your compiled Vulkan harness
+  shader_stage: "comp"                      # compute shader
+  baseline_shader: "harness/shaders/matmul_naive.comp.glsl"
+  problem_sizes: [256, 512, 1024, 2048, 4096]
+  warmup_dispatches: 20
+  timed_dispatches: 100
+  verify_correctness: true                  # check output vs CPU reference
+  correctness_tolerance: 1.0e-3
+
+profiler:
+  timestamp_queries: true                   # always on — Tier 1
+  pipeline_statistics: true                 # compute invocation counts — Tier 2
+  renderdoc_capture: false                  # manual deep-dive — Tier 3
+
+execution:
+  max_iterations: 10
+  max_coder_retries: 3                      # inner repair loop
+  timeout_sec: 120                          # per problem-size run
+  glslang_path: "glslangValidator"
+  spirv_reflect_path: "spirv-reflect"       # optional, for binding checks
+
+validation:
+  allowed_extensions:                       # populated from gpu_profile.json at init
+    - "GL_EXT_shader_explicit_arithmetic_types"
+    - "GL_KHR_memory_scope_semantics"
+    - "GL_EXT_shader_atomic_float"
+  max_shared_memory_bytes: 49152            # from gpu limits
+  max_workgroup_size: [1024, 1024, 64]
