@@ -85,6 +85,7 @@ The harness uses `vkCmdWriteTimestamp` before/after each dispatch to get
 per-dispatch GPU time in nanoseconds.
 
 Profiling is tiered:
+
 - **Tier 1 (always on):** Timestamp queries → per-dispatch timing → GFLOP/s
 - **Tier 2 (always on):** Pipeline statistics → compute invocation counts
 - **Tier 3 (manual):** RenderDoc frame capture for deep-dive (not automated)
@@ -146,6 +147,7 @@ shader_bench --shader <path.spv> --size <N> --warmup 20 --dispatches 100 \
 **`--probe`** dumps GPU profile JSON to stdout.
 
 **`--output`** writes metrics JSON:
+
 ```json
 {
   "size": 2048,
@@ -163,6 +165,7 @@ shader_bench --shader <path.spv> --size <N> --warmup 20 --dispatches 100 \
 **GFLOP/s formula:** `(2 * M * N * K) / (mean_time_us * 1000)`
 
 **Descriptor layout (fixed, shaders must match):**
+
 ```
 set=0 binding=0: SSBO MatA (readonly)
 set=0 binding=1: SSBO MatB (readonly)
@@ -172,7 +175,8 @@ Push constants: { uint M, uint N, uint K }
 
 ## Domain-specific prompt details
 
-### Proposer knows these optimization strategies (roughly in order of impact):
+### Proposer knows these optimization strategies (roughly in order of impact)
+
 1. Tiling with shared memory
 2. Register-level tiling (micro-kernels, 4x4 or 8x8 per thread)
 3. Vectorized loads (vec4)
@@ -182,7 +186,8 @@ Push constants: { uint M, uint N, uint K }
 7. Double buffering (overlap loads with compute)
 8. Bank conflict avoidance (shared memory padding)
 
-### Shader Coder has hard constraints:
+### Shader Coder has hard constraints
+
 - GLSL 450, Vulkan 1.2+ target
 - Must compile with `glslangValidator -V --target-env vulkan1.2`
 - Descriptor bindings MUST match the fixed layout above
@@ -191,7 +196,8 @@ Push constants: { uint M, uint N, uint K }
 - Shared memory must not exceed device limit
 - Workgroup size must not exceed device limit
 
-### Reporter decision rules:
+### Reporter decision rules
+
 - Frame time delta < 5% = noise, not improvement
 - Statistical significance requires p < 0.05 on paired dispatch times
 - Correctness failure → always ITERATE to fix
