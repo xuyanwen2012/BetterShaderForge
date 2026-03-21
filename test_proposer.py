@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 
+from forge import display
 from forge.llm import LLM
 from forge.agents.proposer import run_proposer
 
@@ -28,6 +29,14 @@ gpu_profile = json.loads(profile_path.read_text())
 foothold = Path("foothold.md").read_text()
 llm = LLM({"model": "sonnet", "verbose": True})
 
+display.banner("Test: Proposer Agent")
+display.metric("GPU", gpu_profile.get("device_name", "unknown"))
+display.metric("Phase", "explore")
+display.metric("Round", 0)
+display.separator()
+
+display.phase("Proposer", "Designing experiments...")
+
 result = run_proposer(
     llm=llm,
     foothold=foothold,
@@ -40,7 +49,18 @@ result = run_proposer(
 )
 
 # --- Output ---
-print("\n" + "=" * 60)
-print("PROPOSER RESULT")
-print("=" * 60)
-print(json.dumps(result, indent=2))
+display.separator()
+experiments = result.get("experiments", [])
+display.metric("Experiments proposed", len(experiments))
+for i, exp in enumerate(experiments):
+    display.metric(
+        f"  [{i + 1}] {exp.get('name', '?')}",
+        exp.get("variable_tested", "?"),
+    )
+    display.dim(f"    {exp.get('hypothesis', '')}")
+
+display.separator()
+display.cost_summary(llm.total_cost)
+
+# Full JSON for inspection
+print("\n" + json.dumps(result, indent=2))

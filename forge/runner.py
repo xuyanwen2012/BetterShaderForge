@@ -41,9 +41,7 @@ def run(config_path: str = "config.yaml"):
     profile_path = config.get("gpu_profile", "gpu_profile.json")
     if not Path(profile_path).exists():
         display.error(f"GPU profile not found: {profile_path}")
-        display.error(
-            "Run: cd tools/vkquery && just run --json > ../../gpu_profile.json"
-        )
+        display.error("Run: just -f tools/vkquery/justfile query")
         return
     profile = json.loads(Path(profile_path).read_text())
     display.metric("GPU", profile.get("device_name", "unknown"))
