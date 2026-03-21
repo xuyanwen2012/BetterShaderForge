@@ -3,27 +3,6 @@ GPU Executor for ShaderForge.
 
 Compiles GLSL → SPIR-V, invokes the Vulkan harness binary, and parses
 the output metrics. This module has NO LLM calls — it's pure tooling.
-
-Expected harness CLI contract:
-    ./shader_bench \
-        --shader variant.spv \
-        --size 1024 \
-        --warmup 20 \
-        --dispatches 100 \
-        --verify \
-        --output metrics.json
-
-    Output metrics.json:
-    {
-      "size": 1024,
-      "m": 1024, "n": 1024, "k": 1024,
-      "dispatch_times_us": [12.4, 12.1, ...],
-      "gflops": 842.3,
-      "efficiency": 0.38,
-      "correct": true,
-      "max_error": 2.1e-5,
-      "pipeline_stats": { "compute_invocations": 1048576 }
-    }
 """
 
 import json
@@ -62,15 +41,18 @@ def execute_variant(
     glsl_path: str,
     variant_name: str,
     config: dict,
+    work_per_thread: tuple[int, int] = (1, 1),
 ) -> RunResult:
     """
     Full execution pipeline for one shader variant:
     1. Compile GLSL → SPIR-V
     2. For each problem size: invoke harness, capture metrics
-    3. Run sanity checks on results
+    3. Compute efficiency from peak_theoretical_gflops
+    4. Run sanity checks on results
     """
     result = RunResult(variant_name=variant_name)
     harness_cfg = config["harness"]
+    peak_gflops = config.get("harness", {}).get("peak_theoretical_gflops", 0)
 
     # --- Step 1: Compile ---
     comp = validate_and_compile(
@@ -92,6 +74,7 @@ def execute_variant(
     dispatches = harness_cfg.get("timed_dispatches", 100)
     verify = harness_cfg.get("verify_correctness", True)
     timeout = config.get("execution", {}).get("timeout_sec", 120)
+    wpt_x, wpt_y = work_per_thread
 
     for size in sizes:
         metrics_path = Path(glsl_path).parent / f"metrics_{variant_name}_{size}.json"
@@ -109,6 +92,10 @@ def execute_variant(
             "--output",
             str(metrics_path),
         ]
+        if wpt_x > 1:
+            cmd.extend(["--wpt-x", str(wpt_x)])
+        if wpt_y > 1:
+            cmd.extend(["--wpt-y", str(wpt_y)])
         if verify:
             cmd.append("--verify")
 
@@ -154,6 +141,11 @@ def execute_variant(
             metrics = json.loads(metrics_path.read_text())
             metrics["size"] = size
             metrics["status"] = "ok"
+            # Compute efficiency from peak (harness doesn't know peak)
+            if peak_gflops > 0 and metrics.get("gflops", 0) > 0:
+                metrics["efficiency"] = metrics["gflops"] / peak_gflops
+            else:
+                metrics["efficiency"] = 0.0
             result.size_results.append(metrics)
         except (json.JSONDecodeError, FileNotFoundError) as e:
             result.size_results.append(

@@ -7,7 +7,8 @@ your Vulkan compute benchmark harness. You write this in C++ once.
 
 ```bash
 shader_bench --shader <path.spv> --size <N> --warmup <W> --dispatches <D> \
-             --output <metrics.json> [--verify] [--probe] [--renderdoc]
+             --output <metrics.json> [--verify] [--renderdoc] \
+             [--wpt-x X] [--wpt-y Y]
 ```
 
 ### Arguments
@@ -19,32 +20,12 @@ shader_bench --shader <path.spv> --size <N> --warmup <W> --dispatches <D> \
 | `--warmup`     | int     | Number of warm-up dispatches (not timed)             |
 | `--dispatches` | int     | Number of timed dispatches                           |
 | `--output`     | string  | Path to write metrics JSON                           |
+| `--wpt-x`     | int     | Work-per-thread in X (cols), default 1. For register tiling. |
+| `--wpt-y`     | int     | Work-per-thread in Y (rows), default 1. For register tiling. |
 | `--verify`     | flag    | Compare output against CPU reference                 |
-| `--probe`      | flag    | Dump GPU profile JSON to stdout and exit             |
 | `--renderdoc`  | flag    | Capture one frame via RenderDoc in-app API           |
 
-### `--probe` output (JSON to stdout)
-
-```json
-{
-  "device_name": "NVIDIA GeForce RTX 4090",
-  "vendor": "nvidia",
-  "vendor_id": 4318,
-  "driver_version": "560.35.03",
-  "api_version": "1.3.280",
-  "vram_mb": 24564,
-  "compute": {
-    "max_workgroup_size": [1024, 1024, 64],
-    "max_workgroup_invocations": 1024,
-    "max_shared_memory_bytes": 49152,
-    "subgroup_size": 32,
-    "subgroup_supported_operations": ["basic", "vote", "arithmetic", "ballot", "shuffle"]
-  },
-  "timestamp_period_ns": 1.0,
-  "supported_extensions": ["VK_KHR_shader_float16_int8", "..."],
-  "peak_theoretical_gflops": 1290.0
-}
-```
+GPU profiling is handled by `tools/vkquery`, not this harness.
 
 ### `--output` metrics JSON
 
@@ -58,7 +39,6 @@ shader_bench --shader <path.spv> --size <N> --warmup <W> --dispatches <D> \
   "mean_time_us": 144.4,
   "std_time_us": 0.7,
   "gflops": 1192.3,
-  "efficiency": 0.924,
   "correct": true,
   "max_error": 1.2e-5,
   "pipeline_stats": {
@@ -71,9 +51,11 @@ shader_bench --shader <path.spv> --size <N> --warmup <W> --dispatches <D> \
 
 ```bash
 flops_per_dispatch = 2 * M * N * K    (multiply-add = 2 ops)
-gflops = flops_per_dispatch / (mean_time_us * 1000) 
-efficiency = gflops / peak_theoretical_gflops
+gflops = flops_per_dispatch / (mean_time_us * 1000)
 ```
+
+Efficiency is computed by the Python framework using `peak_theoretical_gflops`
+from `config.yaml`.
 
 ## Vulkan setup requirements
 
@@ -101,13 +83,19 @@ struct PushConstants {
 
 Load the SPIR-V module from `--shader`, create a compute pipeline, and
 read `local_size_x/y/z` from SPIR-V reflection to calculate dispatch
-dimensions:
+dimensions. The `--wpt-x` and `--wpt-y` flags account for register
+tiling (each thread computing multiple output elements):
 
 ```c
-dispatch_x = (N + local_size_x - 1) / local_size_x;
-dispatch_y = (M + local_size_y - 1) / local_size_y;
+block_x = local_size_x * wpt_x;  // output cols per workgroup
+block_y = local_size_y * wpt_y;  // output rows per workgroup
+dispatch_x = (N + block_x - 1) / block_x;
+dispatch_y = (M + block_y - 1) / block_y;
 dispatch_z = 1;
 ```
+
+For the naive shader (1 element per thread), wpt defaults to 1 and the
+formula reduces to the standard `ceil(N / local_size_x)`.
 
 ### Timing
 

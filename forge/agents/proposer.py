@@ -62,7 +62,8 @@ def run_proposer(
             f"\n## Current champion\n"
             f"Name: {champion.get('name', 'baseline')}\n"
             f"Best GFLOP/s: {champion.get('gflops', 0):.1f}\n"
-            f"```glsl\n{champion.get('shader_source', 'N/A')}\n```"
+            f"Round: {champion.get('round', '?')}\n"
+            + _summarize_shader(champion.get("shader_source", ""))
         )
     else:
         user_parts.append(
@@ -93,6 +94,47 @@ def run_proposer(
         }
 
     return result
+
+
+def _summarize_shader(source: str) -> str:
+    """Extract key characteristics from GLSL source instead of dumping it all."""
+    if not source:
+        return ""
+    import re
+
+    lines = []
+
+    # Workgroup size
+    m = re.search(
+        r"layout\s*\(\s*local_size_x\s*=\s*(\d+).*?local_size_y\s*=\s*(\d+)", source
+    )
+    if m:
+        lines.append(f"Workgroup size: {m.group(1)}x{m.group(2)}")
+
+    # Shared memory
+    shared = re.findall(r"shared\s+\w+\s+(\w+)\s*\[", source)
+    if shared:
+        lines.append(f"Shared memory arrays: {', '.join(shared)}")
+
+    # Key techniques (heuristic from comments and code patterns)
+    if "barrier()" in source:
+        lines.append("Uses shared memory barriers")
+    if "vec4" in source or "vec2" in source:
+        lines.append("Uses vectorized loads")
+    if "subgroup" in source.lower():
+        lines.append("Uses subgroup operations")
+
+    # Top comment block (optimization description)
+    comment_match = re.match(r"((?:\s*//.*\n)+)", source)
+    if comment_match:
+        comment = comment_match.group(1).strip()
+        # Keep first 3 comment lines
+        comment_lines = comment.split("\n")[:3]
+        lines.append(
+            "Description: " + " ".join(l.lstrip("/ ").strip() for l in comment_lines)
+        )
+
+    return "Techniques: " + "; ".join(lines) if lines else ""
 
 
 def _summarize_reports(reports: list[dict]) -> str:

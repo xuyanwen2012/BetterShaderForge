@@ -3,7 +3,8 @@
  *
  * CLI contract:
  *   shader_bench --shader <path.spv> --size <N> --warmup 20 --dispatches 100
- *                --output metrics.json [--verify] [--probe] [--renderdoc]
+ *                --output metrics.json [--verify] [--renderdoc]
+ *                [--wpt-x X] [--wpt-y Y]
  */
 
 #include <vulkan/vulkan.h>
@@ -39,9 +40,10 @@ struct Args {
     int size       = 0;
     int warmup     = 20;
     int dispatches = 100;
+    int wpt_x      = 1;   // work-per-thread in X (cols) — for register tiling
+    int wpt_y      = 1;   // work-per-thread in Y (rows) — for register tiling
     std::string output_path;
     bool verify   = false;
-    bool probe    = false;
     bool renderdoc = false;
 };
 
@@ -54,16 +56,17 @@ static Args parse_args(int argc, char** argv) {
         else if (arg == "--warmup"     && i + 1 < argc) a.warmup       = std::atoi(argv[++i]);
         else if (arg == "--dispatches" && i + 1 < argc) a.dispatches   = std::atoi(argv[++i]);
         else if (arg == "--output"     && i + 1 < argc) a.output_path  = argv[++i];
+        else if (arg == "--wpt-x"      && i + 1 < argc) a.wpt_x        = std::atoi(argv[++i]);
+        else if (arg == "--wpt-y"      && i + 1 < argc) a.wpt_y        = std::atoi(argv[++i]);
         else if (arg == "--verify")   a.verify   = true;
-        else if (arg == "--probe")    a.probe    = true;
         else if (arg == "--renderdoc") a.renderdoc = true;
         else { fprintf(stderr, "Unknown argument: %s\n", argv[i]); exit(1); }
     }
-    if (!a.probe && (a.shader_path.empty() || a.size <= 0 || a.output_path.empty())) {
+    if (a.shader_path.empty() || a.size <= 0 || a.output_path.empty()) {
         fprintf(stderr,
             "Usage: shader_bench --shader <path.spv> --size <N> "
             "--output <metrics.json> [--warmup W] [--dispatches D] "
-            "[--verify] [--probe] [--renderdoc]\n");
+            "[--wpt-x X] [--wpt-y Y] [--verify] [--renderdoc]\n");
         exit(1);
     }
     return a;
@@ -349,126 +352,6 @@ static void download_buffer(Ctx& ctx, Buffer& src, Buffer& staging,
 }
 
 // ---------------------------------------------------------------------------
-// Probe mode — dump GPU profile JSON to stdout
-// ---------------------------------------------------------------------------
-
-static const char* vendor_name(uint32_t id) {
-    switch (id) {
-        case 0x10DE: return "nvidia";
-        case 0x1002: return "amd";
-        case 0x8086: return "intel";
-        case 0x13B5: return "arm";
-        default:     return "unknown";
-    }
-}
-
-static std::string decode_driver_version(uint32_t vendor_id, uint32_t ver) {
-    char buf[64];
-    if (vendor_id == 0x10DE) { // NVIDIA
-        snprintf(buf, sizeof(buf), "%u.%u.%u",
-                 ver >> 22, (ver >> 14) & 0xFF, (ver >> 6) & 0xFF);
-    } else {
-        snprintf(buf, sizeof(buf), "%u.%u.%u",
-                 VK_API_VERSION_MAJOR(ver), VK_API_VERSION_MINOR(ver),
-                 VK_API_VERSION_PATCH(ver));
-    }
-    return buf;
-}
-
-static void run_probe(Ctx& ctx) {
-    auto& p   = ctx.props;
-    auto& lim = p.limits;
-
-    // Subgroup properties (Vulkan 1.1+)
-    VkPhysicalDeviceSubgroupProperties sg = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
-    VkPhysicalDeviceProperties2 p2 = {
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    p2.pNext = &sg;
-    vkGetPhysicalDeviceProperties2(ctx.physical, &p2);
-
-    // Extensions
-    uint32_t ext_count = 0;
-    vkEnumerateDeviceExtensionProperties(ctx.physical, nullptr, &ext_count, nullptr);
-    std::vector<VkExtensionProperties> exts(ext_count);
-    vkEnumerateDeviceExtensionProperties(ctx.physical, nullptr, &ext_count, exts.data());
-
-    // VRAM — largest device-local heap
-    uint64_t vram_bytes = 0;
-    for (uint32_t i = 0; i < ctx.mem_props.memoryHeapCount; i++) {
-        if (ctx.mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-            vram_bytes = std::max(vram_bytes, ctx.mem_props.memoryHeaps[i].size);
-        }
-    }
-
-    // Subgroup operation names
-    struct { VkSubgroupFeatureFlagBits bit; const char* name; } sg_ops[] = {
-        {VK_SUBGROUP_FEATURE_BASIC_BIT,            "basic"},
-        {VK_SUBGROUP_FEATURE_VOTE_BIT,             "vote"},
-        {VK_SUBGROUP_FEATURE_ARITHMETIC_BIT,       "arithmetic"},
-        {VK_SUBGROUP_FEATURE_BALLOT_BIT,           "ballot"},
-        {VK_SUBGROUP_FEATURE_SHUFFLE_BIT,          "shuffle"},
-        {VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT, "shuffle_relative"},
-        {VK_SUBGROUP_FEATURE_CLUSTERED_BIT,        "clustered"},
-        {VK_SUBGROUP_FEATURE_QUAD_BIT,             "quad"},
-    };
-
-    std::string api_ver;
-    {
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%u.%u.%u",
-                 VK_API_VERSION_MAJOR(p.apiVersion),
-                 VK_API_VERSION_MINOR(p.apiVersion),
-                 VK_API_VERSION_PATCH(p.apiVersion));
-        api_ver = buf;
-    }
-
-    // --- Output JSON ---
-    printf("{\n");
-    printf("  \"device_name\": \"%s\",\n", p.deviceName);
-    printf("  \"vendor\": \"%s\",\n", vendor_name(p.vendorID));
-    printf("  \"vendor_id\": %u,\n", p.vendorID);
-    printf("  \"driver_version\": \"%s\",\n",
-           decode_driver_version(p.vendorID, p.driverVersion).c_str());
-    printf("  \"api_version\": \"%s\",\n", api_ver.c_str());
-    printf("  \"vram_mb\": %llu,\n", (unsigned long long)(vram_bytes / (1024 * 1024)));
-    printf("  \"compute\": {\n");
-    printf("    \"max_workgroup_size\": [%u, %u, %u],\n",
-           lim.maxComputeWorkGroupSize[0],
-           lim.maxComputeWorkGroupSize[1],
-           lim.maxComputeWorkGroupSize[2]);
-    printf("    \"max_workgroup_invocations\": %u,\n",
-           lim.maxComputeWorkGroupInvocations);
-    printf("    \"max_shared_memory_bytes\": %u,\n",
-           lim.maxComputeSharedMemorySize);
-    printf("    \"subgroup_size\": %u,\n", sg.subgroupSize);
-
-    printf("    \"subgroup_supported_operations\": [");
-    bool first = true;
-    for (auto& op : sg_ops) {
-        if (sg.supportedOperations & op.bit) {
-            if (!first) printf(", ");
-            printf("\"%s\"", op.name);
-            first = false;
-        }
-    }
-    printf("]\n");
-
-    printf("  },\n");
-    printf("  \"timestamp_period_ns\": %.1f,\n", (double)lim.timestampPeriod);
-
-    printf("  \"supported_extensions\": [");
-    for (uint32_t i = 0; i < ext_count; i++) {
-        if (i > 0) printf(", ");
-        printf("\"%s\"", exts[i].extensionName);
-    }
-    printf("],\n");
-
-    printf("  \"peak_theoretical_gflops\": null\n");
-    printf("}\n");
-}
-
-// ---------------------------------------------------------------------------
 // CPU reference matmul (double precision)
 // ---------------------------------------------------------------------------
 
@@ -495,16 +378,23 @@ struct PushConstants {
 
 static void run_benchmark(Ctx& ctx, const Args& args) {
     int M = args.size, N = args.size, K = args.size;
-    size_t mat_elems = (size_t)M * N;
-    size_t mat_bytes = mat_elems * sizeof(float);
+    size_t a_elems = (size_t)M * K;
+    size_t b_elems = (size_t)K * N;
+    size_t c_elems = (size_t)M * N;
+    size_t a_bytes = a_elems * sizeof(float);
+    size_t b_bytes = b_elems * sizeof(float);
+    size_t c_bytes = c_elems * sizeof(float);
+    size_t max_bytes = std::max({a_bytes, b_bytes, c_bytes});
 
     // --- Load SPIR-V ---
     auto spirv = load_spirv(args.shader_path);
     auto ls    = parse_local_size(spirv);
-    fprintf(stderr, "Local size: %u x %u x %u\n", ls.x, ls.y, ls.z);
-
-    uint32_t dispatch_x = (N + ls.x - 1) / ls.x;
-    uint32_t dispatch_y = (M + ls.y - 1) / ls.y;
+    uint32_t block_x = ls.x * args.wpt_x;  // output cols per workgroup
+    uint32_t block_y = ls.y * args.wpt_y;  // output rows per workgroup
+    uint32_t dispatch_x = (N + block_x - 1) / block_x;
+    uint32_t dispatch_y = (M + block_y - 1) / block_y;
+    fprintf(stderr, "Local size: %u x %u x %u, wpt: %dx%d, dispatch: %u x %u\n",
+            ls.x, ls.y, ls.z, args.wpt_x, args.wpt_y, dispatch_x, dispatch_y);
 
     // --- Shader module + pipeline ---
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -563,26 +453,26 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
         VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
-    Buffer dev_a = create_buffer(ctx, mat_bytes, dev_usage,
+    Buffer dev_a = create_buffer(ctx, a_bytes, dev_usage,
                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    Buffer dev_b = create_buffer(ctx, mat_bytes, dev_usage,
+    Buffer dev_b = create_buffer(ctx, b_bytes, dev_usage,
                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    Buffer dev_c = create_buffer(ctx, mat_bytes, dev_usage,
+    Buffer dev_c = create_buffer(ctx, c_bytes, dev_usage,
                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    Buffer staging = create_buffer(ctx, mat_bytes, stg_usage,
+    Buffer staging = create_buffer(ctx, max_bytes, stg_usage,
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 
     // Fill & upload A and B
-    std::vector<float> host_a(mat_elems), host_b(mat_elems);
+    std::vector<float> host_a(a_elems), host_b(b_elems);
     {
         std::mt19937 rng(42 + args.size);
         std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
         for (auto& v : host_a) v = dist(rng);
         for (auto& v : host_b) v = dist(rng);
     }
-    upload_buffer(ctx, staging, dev_a, host_a.data(), mat_bytes);
-    upload_buffer(ctx, staging, dev_b, host_b.data(), mat_bytes);
+    upload_buffer(ctx, staging, dev_a, host_a.data(), a_bytes);
+    upload_buffer(ctx, staging, dev_b, host_b.data(), b_bytes);
 
     // --- Descriptor set ---
     VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
@@ -756,7 +646,7 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     }
 
     // --- Compute metrics ---
-    double mean_us = 0, std_us = 0, gflops = 0, efficiency = 0;
+    double mean_us = 0, std_us = 0, gflops = 0;
     if (!dispatch_times_us.empty()) {
         mean_us = std::accumulate(dispatch_times_us.begin(),
                                    dispatch_times_us.end(), 0.0)
@@ -773,13 +663,13 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     bool correct    = true;
     double max_err  = 0.0;
     if (args.verify) {
-        std::vector<float> host_c(mat_elems);
-        download_buffer(ctx, dev_c, staging, host_c.data(), mat_bytes);
+        std::vector<float> host_c(c_elems);
+        download_buffer(ctx, dev_c, staging, host_c.data(), c_bytes);
 
-        std::vector<double> ref_c(mat_elems);
+        std::vector<double> ref_c(c_elems);
         cpu_matmul(host_a.data(), host_b.data(), ref_c.data(), M, N, K);
 
-        for (size_t i = 0; i < mat_elems; i++) {
+        for (size_t i = 0; i < c_elems; i++) {
             double err = std::abs((double)host_c[i] - ref_c[i])
                          / std::max(1.0, std::abs(ref_c[i]));
             max_err = std::max(max_err, err);
@@ -808,7 +698,6 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     fprintf(fp, "  \"mean_time_us\": %.2f,\n", mean_us);
     fprintf(fp, "  \"std_time_us\": %.2f,\n", std_us);
     fprintf(fp, "  \"gflops\": %.2f,\n", gflops);
-    fprintf(fp, "  \"efficiency\": %.4f,\n", efficiency);
     fprintf(fp, "  \"correct\": %s,\n", correct ? "true" : "false");
     fprintf(fp, "  \"max_error\": %.6e,\n", max_err);
     fprintf(fp, "  \"pipeline_stats\": { \"compute_invocations\": %llu }\n",
@@ -844,14 +733,10 @@ int main(int argc, char** argv) {
     Ctx ctx;
     init_vulkan(ctx);
 
-    if (args.probe) {
-        run_probe(ctx);
-    } else {
-        if (args.renderdoc) {
-            fprintf(stderr, "Warning: --renderdoc not yet implemented\n");
-        }
-        run_benchmark(ctx, args);
+    if (args.renderdoc) {
+        fprintf(stderr, "Warning: --renderdoc not yet implemented\n");
     }
+    run_benchmark(ctx, args);
 
     cleanup_vulkan(ctx);
     return 0;

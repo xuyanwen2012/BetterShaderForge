@@ -78,6 +78,38 @@ def run(config_path: str = "config.yaml"):
     for round_num in range(max_rounds):
         round_dir = f"artifacts/round-{round_num:03d}"
         Path(round_dir).mkdir(parents=True, exist_ok=True)
+
+        # --- Resume: skip completed rounds ---
+        cached_report = _try_load_round(round_dir)
+        if cached_report:
+            display.dim(f"Round {round_num}: resuming from cached artifacts")
+            round_reports.append(cached_report)
+            for f in cached_report.get("findings", []):
+                all_findings.append(f)
+            new_champ = cached_report.get("new_champion")
+            if new_champ and new_champ.get("name"):
+                # Try to restore champion shader source from disk
+                exp_dir = Path(round_dir) / new_champ["name"]
+                glsl_files = (
+                    list(exp_dir.glob("*.comp.glsl")) if exp_dir.exists() else []
+                )
+                shader_src = (
+                    glsl_files[0].read_text()
+                    if glsl_files
+                    else (champion["shader_source"] if champion else baseline_source)
+                )
+                champion = {
+                    "name": new_champ["name"],
+                    "gflops": new_champ.get("gflops", 0),
+                    "shader_source": shader_src,
+                    "round": round_num,
+                }
+            phase = cached_report.get("phase", phase)
+            if cached_report.get("stop_recommendation"):
+                display.banner(f"DONE at round {round_num} (cached)")
+                break
+            continue
+
         round_start = time.time()
 
         display.round_header(round_num, phase)
@@ -111,6 +143,10 @@ def run(config_path: str = "config.yaml"):
             )
 
         # === 2. Code + Execute each experiment ===
+        # TODO: Experiments are independent per round. Code generation could be
+        # parallelized (ThreadPoolExecutor), but the repair loop couples LLM
+        # calls with compilation. GPU benchmarks must stay sequential (one GPU).
+        # For now, experiments run sequentially.
         experiment_results = []
         for i, exp in enumerate(experiments):
             exp_name = exp.get("name", f"exp_{i}")
@@ -281,6 +317,17 @@ def run(config_path: str = "config.yaml"):
     )
     display.cost_summary(llm.total_cost)
     display.dim("Artifacts in: artifacts/")
+
+
+def _try_load_round(round_dir: str) -> dict | None:
+    """If a round completed previously, load its analyst report for resume."""
+    report_path = Path(round_dir) / "analyst_report.json"
+    if not report_path.exists():
+        return None
+    try:
+        return json.loads(report_path.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def _measure_baseline(config: dict, profile: dict) -> list[dict]:

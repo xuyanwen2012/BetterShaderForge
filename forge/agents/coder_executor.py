@@ -60,9 +60,11 @@ def run_experiment(
 
     # --- Compile + repair loop ---
     comp = None
+    retries_used = 0
     for attempt in range(max_retries + 1):
         syntax_issues = quick_syntax_check(glsl_source)
         if syntax_issues and attempt < max_retries:
+            retries_used += 1
             glsl_source = _repair(
                 llm, system, glsl_source, syntax_issues, experiment, gpu_profile
             )
@@ -79,6 +81,7 @@ def run_experiment(
             break
 
         if attempt < max_retries:
+            retries_used += 1
             error_msgs = [e["message"] for e in comp["errors"]]
             glsl_source = _repair(
                 llm, system, glsl_source, error_msgs, experiment, gpu_profile
@@ -91,14 +94,18 @@ def run_experiment(
             "compile_ok": False,
             "shader_source": glsl_source,
             "glsl_path": glsl_path,
-            "retries": max_retries,
+            "retries": retries_used,
             "metrics": None,
             "comparison": None,
             "errors": comp.get("errors", []) if comp else [],
         }
 
     # --- Benchmark ---
-    run_result = execute_variant(glsl_path, exp_name, config)
+    # Extract work-per-thread from experiment spec for register tiling
+    wpt = experiment.get("work_per_thread", [1, 1])
+    run_result = execute_variant(
+        glsl_path, exp_name, config, work_per_thread=tuple(wpt)
+    )
 
     # --- Compare vs baseline ---
     comparison = compare_vs_baseline(run_result.size_results, baseline_results)
@@ -108,7 +115,7 @@ def run_experiment(
         "compile_ok": True,
         "shader_source": glsl_source,
         "glsl_path": glsl_path,
-        "retries": attempt,
+        "retries": retries_used,
         "metrics": run_result.to_dict(),
         "comparison": comparison,
         "errors": [],

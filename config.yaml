@@ -15,6 +15,7 @@ harness:
   timed_dispatches: 100
   verify_correctness: true # check output vs CPU reference
   correctness_tolerance: 1.0e-3
+  peak_theoretical_gflops: 0 # SET THIS for your GPU (used for efficiency calculation)
 
 profiler:
   timestamp_queries: true # always on — Tier 1
