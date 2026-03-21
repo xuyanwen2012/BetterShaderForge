@@ -9,18 +9,11 @@ llm:
 harness:
   binary: "./harness/build/shader_bench" # your compiled Vulkan harness
   shader_stage: "comp" # compute shader
-  baseline_shader: "harness/shaders/matmul_naive.comp.glsl"
+  baseline_shader: "references/vk_coopmat_perf_shmem.comp.glsl"
   problem_sizes: [256, 512, 1024, 2048, 4096]
-  warmup_dispatches: 20
-  timed_dispatches: 100
-  verify_correctness: true # check output vs CPU reference
-  correctness_tolerance: 1.0e-3
-
-
-profiler:
-  timestamp_queries: true # always on — Tier 1
-  pipeline_statistics: true # compute invocation counts — Tier 2
-  renderdoc_capture: false # manual deep-dive — Tier 3
+  warmup_submits: 2         # separate submit+wait cycles to ramp GPU clocks
+  dispatches_per_batch: 10  # dispatches in single timed command buffer
+  verify_correctness: true  # check output vs CPU reference (exact comparison)
 
 execution:
   max_rounds: 5 # number of propose-code-analyze rounds

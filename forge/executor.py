@@ -3,12 +3,16 @@ GPU Executor for ShaderForge.
 
 Compiles GLSL → SPIR-V, invokes the Vulkan harness binary, and parses
 the output metrics. This module has NO LLM calls — it's pure tooling.
+
+Benchmarking methodology matches NVIDIA vk_cooperative_matrix_perf:
+  - Wall-clock timing around vkQueueSubmit + vkQueueWaitIdle
+  - Separate warmup submits to ramp GPU clocks
+  - Multiple dispatches batched in single timed command buffer
 """
 
 import json
 import math
 import subprocess
-import statistics
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -23,7 +27,7 @@ class RunResult:
     spv_path: str | None = None
     compile_ok: bool = False
     compile_errors: list = field(default_factory=list)
-    size_results: list = field(default_factory=list)  # list of per-size dicts
+    size_results: list = field(default_factory=list)
     sanity_warnings: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -68,8 +72,8 @@ def execute_variant(
     # --- Step 2: Run across problem sizes ---
     binary = harness_cfg["binary"]
     sizes = harness_cfg.get("problem_sizes", [1024])
-    warmup = harness_cfg.get("warmup_dispatches", 20)
-    dispatches = harness_cfg.get("timed_dispatches", 100)
+    warmup = harness_cfg.get("warmup_submits", 2)
+    dispatches = harness_cfg.get("dispatches_per_batch", 10)
     verify = harness_cfg.get("verify_correctness", True)
     timeout = config.get("execution", {}).get("timeout_sec", 120)
     wpt_x, wpt_y = work_per_thread
@@ -121,7 +125,7 @@ def execute_variant(
                     "error": f"Harness binary not found: {binary}",
                 }
             )
-            return result  # No point continuing
+            return result
 
         if proc.returncode != 0:
             result.size_results.append(
@@ -166,7 +170,6 @@ def _sanity_check(size_results: list[dict]) -> list[str]:
         gflops = r.get("gflops", 0)
         size = r.get("size", "?")
 
-        # NaN / Inf check
         if (
             not isinstance(gflops, (int, float))
             or math.isnan(gflops)
@@ -174,28 +177,18 @@ def _sanity_check(size_results: list[dict]) -> list[str]:
         ):
             warnings.append(f"NaN/Inf GFLOP/s at size {size}")
 
-        # Zero or negative throughput
         if gflops <= 0:
             warnings.append(f"Zero/negative GFLOP/s ({gflops}) at size {size}")
 
-        # Correctness failure
         if r.get("correct") is False:
             warnings.append(
                 f"CORRECTNESS FAILURE at size {size} — max_error={r.get('max_error')}"
             )
 
-        # Check for constant dispatch times (degenerate/not actually running)
-        times = r.get("dispatch_times_us", [])
-        if len(times) > 5 and len(set(round(t, 1) for t in times)) == 1:
-            warnings.append(
-                f"All dispatch times identical at size {size} — likely measurement bug"
-            )
-
-    # Check for throughput scaling (should generally increase or plateau with size)
+    # Check for throughput scaling
     ok_results = [r for r in size_results if r.get("status") == "ok"]
     if len(ok_results) >= 3:
         gflops_list = [r["gflops"] for r in ok_results]
-        # If GFLOPS *decreases* at every larger size, something is wrong
         if all(
             gflops_list[i] > gflops_list[i + 1] for i in range(len(gflops_list) - 1)
         ):
@@ -211,7 +204,8 @@ def compare_vs_baseline(
 ) -> dict:
     """
     Compare variant performance against baseline.
-    Returns per-size deltas and statistical significance.
+    Returns per-size deltas (GFLOP/s comparison, no paired t-test since
+    harness uses wall-clock batch timing).
     """
     comparison = {}
 
@@ -231,47 +225,10 @@ def compare_vs_baseline(
         b_gflops = br["gflops"]
         delta_pct = ((v_gflops - b_gflops) / b_gflops * 100) if b_gflops > 0 else 0
 
-        # Paired t-test on dispatch times
-        v_times = vr.get("dispatch_times_us", [])
-        b_times = br.get("dispatch_times_us", [])
-        sig = _paired_significance(v_times, b_times)
-
         comparison[size] = {
             "baseline_gflops": b_gflops,
             "variant_gflops": v_gflops,
             "delta_pct": round(delta_pct, 2),
-            "statistically_significant": sig["significant"],
-            "p_value": sig["p_value"],
         }
 
     return comparison
-
-
-def _paired_significance(a: list[float], b: list[float]) -> dict:
-    """Simple paired t-test. Returns significance at p < 0.05."""
-    if len(a) < 5 or len(b) < 5:
-        return {"significant": False, "p_value": 1.0}
-
-    n = min(len(a), len(b))
-    diffs = [a[i] - b[i] for i in range(n)]
-    mean_d = statistics.mean(diffs)
-    std_d = statistics.stdev(diffs)
-
-    if std_d == 0:
-        return {"significant": abs(mean_d) > 0, "p_value": 0.0 if mean_d != 0 else 1.0}
-
-    t_stat = mean_d / (std_d / (n**0.5))
-    # Approximate p-value using normal distribution for large n
-    # (scipy.stats.ttest_rel is better but we avoid the dependency)
-    import math
-
-    p_approx = 2 * (1 - _norm_cdf(abs(t_stat)))
-
-    return {"significant": p_approx < 0.05, "p_value": round(p_approx, 6)}
-
-
-def _norm_cdf(x: float) -> float:
-    """Approximate standard normal CDF."""
-    import math
-
-    return 0.5 * (1 + math.erf(x / math.sqrt(2)))

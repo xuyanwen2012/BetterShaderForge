@@ -1,16 +1,23 @@
 /*
  * shader_bench — Vulkan compute shader benchmark harness for ShaderForge.
  *
+ * Benchmarking methodology matches NVIDIA vk_cooperative_matrix_perf:
+ *   - Wall-clock timing (chrono) around vkQueueSubmit + vkQueueWaitIdle
+ *   - Separate warmup submits to ramp GPU clocks
+ *   - Multiple dispatches batched in single timed command buffer
+ *   - Small random inputs for exact correctness comparison
+ *
  * CLI contract:
- *   shader_bench --shader <path.spv> --size <N> --warmup 20 --dispatches 100
- *                --output metrics.json [--verify] [--renderdoc]
- *                [--wpt-x X] [--wpt-y Y]
+ *   shader_bench --shader <path.spv> --size <N> --output metrics.json
+ *                [--warmup W] [--dispatches D] [--verify]
+ *                [--wpt-x X] [--wpt-y Y] [--renderdoc]
  */
 
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,8 +45,8 @@
 struct Args {
     std::string shader_path;
     int size       = 0;
-    int warmup     = 20;
-    int dispatches = 100;
+    int warmup     = 2;    // warmup submits (separate submit+wait cycles)
+    int dispatches = 10;   // dispatches per timed batch
     int wpt_x      = 1;   // work-per-thread in X (cols) — for register tiling
     int wpt_y      = 1;   // work-per-thread in Y (rows) — for register tiling
     std::string output_path;
@@ -92,10 +99,8 @@ static std::vector<uint32_t> load_spirv(const std::string& path) {
 struct LocalSize { uint32_t x = 1, y = 1, z = 1; };
 
 static LocalSize parse_local_size(const std::vector<uint32_t>& spirv) {
-    // Scan for OpExecutionMode (opcode 16) with LocalSize mode (17).
-    // Format: [wordcount<<16 | 16] [entry_point_id] [17] [x] [y] [z]
     LocalSize ls;
-    size_t i = 5; // skip SPIR-V header (5 words)
+    size_t i = 5;
     while (i < spirv.size()) {
         uint32_t word0     = spirv[i];
         uint16_t opcode    = word0 & 0xFFFF;
@@ -103,7 +108,7 @@ static LocalSize parse_local_size(const std::vector<uint32_t>& spirv) {
         if (wordcount == 0) break;
         if (opcode == 16 && wordcount >= 6 && i + 5 < spirv.size()) {
             uint32_t mode = spirv[i + 2];
-            if (mode == 17) { // LocalSize
+            if (mode == 17) {
                 ls.x = spirv[i + 3];
                 ls.y = spirv[i + 4];
                 ls.z = spirv[i + 5];
@@ -129,13 +134,9 @@ struct Ctx {
     VkCommandPool                    cmd_pool       = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties       props          = {};
     VkPhysicalDeviceMemoryProperties mem_props      = {};
-    bool                             has_stats      = false; // pipeline statistics support
-    float                            ts_period      = 1.0f;  // nanoseconds per tick
-    uint32_t                         ts_valid_bits  = 0;
 };
 
 static void init_vulkan(Ctx& ctx) {
-    // Instance
     VkApplicationInfo app_info = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app_info.apiVersion = VK_API_VERSION_1_2;
 
@@ -143,7 +144,6 @@ static void init_vulkan(Ctx& ctx) {
     ci.pApplicationInfo = &app_info;
 
 #ifdef __APPLE__
-    // MoltenVK portability
     ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     const char* inst_exts[] = {
         VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME,
@@ -154,7 +154,6 @@ static void init_vulkan(Ctx& ctx) {
 
     VK_CHECK(vkCreateInstance(&ci, nullptr, &ctx.instance));
 
-    // Physical device — prefer discrete GPU
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(ctx.instance, &count, nullptr);
     if (count == 0) { fprintf(stderr, "No Vulkan devices found\n"); exit(1); }
@@ -174,9 +173,7 @@ static void init_vulkan(Ctx& ctx) {
 
     vkGetPhysicalDeviceProperties(ctx.physical, &ctx.props);
     vkGetPhysicalDeviceMemoryProperties(ctx.physical, &ctx.mem_props);
-    ctx.ts_period = ctx.props.limits.timestampPeriod;
 
-    // Find compute queue family
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(ctx.physical, &qf_count, nullptr);
     std::vector<VkQueueFamilyProperties> qf_props(qf_count);
@@ -186,8 +183,6 @@ static void init_vulkan(Ctx& ctx) {
     for (uint32_t i = 0; i < qf_count; i++) {
         if (qf_props[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
             ctx.queue_family = i;
-            ctx.ts_valid_bits = qf_props[i].timestampValidBits;
-            // Prefer dedicated compute (no graphics)
             if (!(qf_props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) break;
         }
     }
@@ -195,30 +190,19 @@ static void init_vulkan(Ctx& ctx) {
         fprintf(stderr, "No compute queue family found\n"); exit(1);
     }
 
-    // Check pipeline statistics support
-    VkPhysicalDeviceFeatures features;
-    vkGetPhysicalDeviceFeatures(ctx.physical, &features);
-    ctx.has_stats = features.pipelineStatisticsQuery;
-
-    // Logical device
     float priority = 1.0f;
     VkDeviceQueueCreateInfo dq = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     dq.queueFamilyIndex = ctx.queue_family;
     dq.queueCount       = 1;
     dq.pQueuePriorities = &priority;
 
-    VkPhysicalDeviceFeatures enabled_features = {};
-    enabled_features.pipelineStatisticsQuery = ctx.has_stats;
-
     VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos    = &dq;
-    dci.pEnabledFeatures     = &enabled_features;
 
     VK_CHECK(vkCreateDevice(ctx.physical, &dci, nullptr, &ctx.device));
     vkGetDeviceQueue(ctx.device, ctx.queue_family, 0, &ctx.queue);
 
-    // Command pool
     VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pi.queueFamilyIndex = ctx.queue_family;
@@ -285,13 +269,11 @@ static void destroy_buffer(Ctx& ctx, Buffer& b) {
 
 static void upload_buffer(Ctx& ctx, Buffer& staging, Buffer& dst,
                            const void* data, VkDeviceSize size) {
-    // Map → copy → unmap
     void* mapped;
     VK_CHECK(vkMapMemory(ctx.device, staging.mem, 0, size, 0, &mapped));
     memcpy(mapped, data, size);
     vkUnmapMemory(ctx.device, staging.mem);
 
-    // Record copy command
     VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool        = ctx.cmd_pool;
     ai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -369,7 +351,13 @@ static void cpu_matmul(const float* A, const float* B, double* C,
 }
 
 // ---------------------------------------------------------------------------
-// Benchmark
+// Benchmark (NVIDIA vk_cooperative_matrix_perf methodology)
+//
+// 1. Upload input buffers to device memory (separate command buffer)
+// 2. Record compute command buffer with N dispatches
+// 3. Warmup: submit compute command buffer W times (separate submit+wait each)
+// 4. Timed run: wall-clock around submit+wait of compute command buffer
+// 5. Readback: download result for correctness check (separate command buffer)
 // ---------------------------------------------------------------------------
 
 struct PushConstants {
@@ -389,8 +377,8 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     // --- Load SPIR-V ---
     auto spirv = load_spirv(args.shader_path);
     auto ls    = parse_local_size(spirv);
-    uint32_t block_x = ls.x * args.wpt_x;  // output cols per workgroup
-    uint32_t block_y = ls.y * args.wpt_y;  // output rows per workgroup
+    uint32_t block_x = ls.x * args.wpt_x;
+    uint32_t block_y = ls.y * args.wpt_y;
     uint32_t dispatch_x = (N + block_x - 1) / block_x;
     uint32_t dispatch_y = (M + block_y - 1) / block_y;
     fprintf(stderr, "Local size: %u x %u x %u, wpt: %dx%d, dispatch: %u x %u\n",
@@ -403,7 +391,6 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     VkShaderModule shader_mod;
     VK_CHECK(vkCreateShaderModule(ctx.device, &smi, nullptr, &shader_mod));
 
-    // Descriptor set layout: 3 storage buffers at set=0, binding=0,1,2
     VkDescriptorSetLayoutBinding bindings[3] = {};
     for (int i = 0; i < 3; i++) {
         bindings[i].binding         = i;
@@ -418,7 +405,6 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     VkDescriptorSetLayout desc_layout;
     VK_CHECK(vkCreateDescriptorSetLayout(ctx.device, &dsl_ci, nullptr, &desc_layout));
 
-    // Push constant range
     VkPushConstantRange pc_range = {};
     pc_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     pc_range.offset     = 0;
@@ -463,13 +449,14 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 
-    // Fill & upload A and B
+    // Fill inputs with small random values (few mantissa bits for exact correctness)
+    // Matches NVIDIA vk_cooperative_matrix_perf: ((rand() & 0x3) - 1) / 2.0
+    // Produces values in {-0.5, 0.0, 0.5, 1.0}
     std::vector<float> host_a(a_elems), host_b(b_elems);
     {
-        std::mt19937 rng(42 + args.size);
-        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-        for (auto& v : host_a) v = dist(rng);
-        for (auto& v : host_b) v = dist(rng);
+        srand(42 + args.size);
+        for (auto& v : host_a) v = ((float)(rand() & 0x3) - 1.0f) / 2.0f;
+        for (auto& v : host_b) v = ((float)(rand() & 0x3) - 1.0f) / 2.0f;
     }
     upload_buffer(ctx, staging, dev_a, host_a.data(), a_bytes);
     upload_buffer(ctx, staging, dev_b, host_b.data(), b_bytes);
@@ -508,26 +495,7 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     }
     vkUpdateDescriptorSets(ctx.device, 3, writes, 0, nullptr);
 
-    // --- Query pools ---
-    VkQueryPool ts_pool = VK_NULL_HANDLE;
-    if (ctx.ts_valid_bits > 0) {
-        VkQueryPoolCreateInfo qp = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qp.queryType  = VK_QUERY_TYPE_TIMESTAMP;
-        qp.queryCount = 2 * args.dispatches;
-        VK_CHECK(vkCreateQueryPool(ctx.device, &qp, nullptr, &ts_pool));
-    }
-
-    VkQueryPool stats_pool = VK_NULL_HANDLE;
-    if (ctx.has_stats) {
-        VkQueryPoolCreateInfo qp = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qp.queryType           = VK_QUERY_TYPE_PIPELINE_STATISTICS;
-        qp.queryCount          = 1;
-        qp.pipelineStatistics  =
-            VK_QUERY_PIPELINE_STATISTIC_COMPUTE_SHADER_INVOCATIONS_BIT;
-        VK_CHECK(vkCreateQueryPool(ctx.device, &qp, nullptr, &stats_pool));
-    }
-
-    // --- Allocate command buffer ---
+    // --- Record compute command buffer (reused for warmup + timed run) ---
     VkCommandBufferAllocateInfo cb_ai = {
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cb_ai.commandPool        = ctx.cmd_pool;
@@ -538,14 +506,10 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
 
     PushConstants pc = {(uint32_t)M, (uint32_t)N, (uint32_t)K};
 
-    VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    int repeatCount = args.verify ? 1 : args.dispatches;
 
-    // --- Warmup ---
     {
         VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
@@ -554,114 +518,47 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
         vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT,
                             0, sizeof(pc), &pc);
 
+        for (int i = 0; i < repeatCount; i++) {
+            vkCmdDispatch(cmd, dispatch_x, dispatch_y, 1);
+        }
+
+        VK_CHECK(vkEndCommandBuffer(cmd));
+    }
+
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &cmd;
+
+    // --- Warmup: separate submit+wait cycles to ramp GPU clocks ---
+    if (!args.verify) {
         for (int i = 0; i < args.warmup; i++) {
-            vkCmdDispatch(cmd, dispatch_x, dispatch_y, 1);
-            if (i + 1 < args.warmup) {
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 1, &barrier, 0, nullptr, 0, nullptr);
-            }
-        }
-
-        VK_CHECK(vkEndCommandBuffer(cmd));
-
-        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1;
-        si.pCommandBuffers    = &cmd;
-        VK_CHECK(vkQueueSubmit(ctx.queue, 1, &si, VK_NULL_HANDLE));
-        VK_CHECK(vkQueueWaitIdle(ctx.queue));
-    }
-
-    // --- Timed dispatches ---
-    VK_CHECK(vkResetCommandBuffer(cmd, 0));
-    {
-        VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
-
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                 pipe_layout, 0, 1, &desc_set, 0, nullptr);
-        vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pc), &pc);
-
-        if (ts_pool) vkCmdResetQueryPool(cmd, ts_pool, 0, 2 * args.dispatches);
-        if (stats_pool) {
-            vkCmdResetQueryPool(cmd, stats_pool, 0, 1);
-            vkCmdBeginQuery(cmd, stats_pool, 0, 0);
-        }
-
-        for (int i = 0; i < args.dispatches; i++) {
-            if (ts_pool)
-                vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                    ts_pool, 2 * i);
-            vkCmdDispatch(cmd, dispatch_x, dispatch_y, 1);
-            if (ts_pool)
-                vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                    ts_pool, 2 * i + 1);
-            if (i + 1 < args.dispatches) {
-                vkCmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 1, &barrier, 0, nullptr, 0, nullptr);
-            }
-        }
-
-        if (stats_pool) vkCmdEndQuery(cmd, stats_pool, 0);
-
-        VK_CHECK(vkEndCommandBuffer(cmd));
-
-        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.commandBufferCount = 1;
-        si.pCommandBuffers    = &cmd;
-        VK_CHECK(vkQueueSubmit(ctx.queue, 1, &si, VK_NULL_HANDLE));
-        VK_CHECK(vkQueueWaitIdle(ctx.queue));
-    }
-
-    // --- Read timestamps ---
-    std::vector<double> dispatch_times_us;
-    if (ts_pool) {
-        std::vector<uint64_t> timestamps(2 * args.dispatches);
-        VK_CHECK(vkGetQueryPoolResults(
-            ctx.device, ts_pool, 0, 2 * args.dispatches,
-            timestamps.size() * sizeof(uint64_t), timestamps.data(),
-            sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
-
-        for (int i = 0; i < args.dispatches; i++) {
-            uint64_t start = timestamps[2 * i];
-            uint64_t end   = timestamps[2 * i + 1];
-            double ns = (double)(end - start) * ctx.ts_period;
-            dispatch_times_us.push_back(ns / 1000.0);
+            VK_CHECK(vkQueueSubmit(ctx.queue, 1, &si, VK_NULL_HANDLE));
+            VK_CHECK(vkQueueWaitIdle(ctx.queue));
         }
     }
 
-    // --- Read pipeline statistics ---
-    uint64_t compute_invocations = 0;
-    if (stats_pool) {
-        vkGetQueryPoolResults(
-            ctx.device, stats_pool, 0, 1,
-            sizeof(uint64_t), &compute_invocations,
-            sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-    }
+    // --- Timed run: wall-clock around submit+wait ---
+    auto beginTime = std::chrono::high_resolution_clock::now();
+
+    VK_CHECK(vkQueueSubmit(ctx.queue, 1, &si, VK_NULL_HANDLE));
+    VK_CHECK(vkQueueWaitIdle(ctx.queue));
+
+    auto endTime = std::chrono::high_resolution_clock::now();
+    uint64_t elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(endTime - beginTime).count();
 
     // --- Compute metrics ---
-    double mean_us = 0, std_us = 0, gflops = 0;
-    if (!dispatch_times_us.empty()) {
-        mean_us = std::accumulate(dispatch_times_us.begin(),
-                                   dispatch_times_us.end(), 0.0)
-                  / dispatch_times_us.size();
-        double sq_sum = 0;
-        for (auto t : dispatch_times_us) sq_sum += (t - mean_us) * (t - mean_us);
-        std_us = std::sqrt(sq_sum / dispatch_times_us.size());
+    uint64_t flops = 2ULL * (uint64_t)M * (uint64_t)N * (uint64_t)K * (uint64_t)repeatCount;
+    double elapsed_sec = (double)elapsed_us / 1000000.0;
+    double tflops = (double)flops / elapsed_sec / 1e12;
+    double gflops = tflops * 1000.0;
 
-        double flops = 2.0 * M * N * K;
-        gflops = flops / (mean_us * 1000.0); // µs → ns scaling
-    }
+    fprintf(stderr, "  %.3f TFLOP/s  (%.1f GFLOP/s, %llu µs, %d dispatches)\n",
+            tflops, gflops, (unsigned long long)elapsed_us, repeatCount);
 
     // --- Verify ---
     bool correct    = true;
     double max_err  = 0.0;
+    int err_count   = 0;
     if (args.verify) {
         std::vector<float> host_c(c_elems);
         download_buffer(ctx, dev_c, staging, host_c.data(), c_bytes);
@@ -670,11 +567,26 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
         cpu_matmul(host_a.data(), host_b.data(), ref_c.data(), M, N, K);
 
         for (size_t i = 0; i < c_elems; i++) {
-            double err = std::abs((double)host_c[i] - ref_c[i])
-                         / std::max(1.0, std::abs(ref_c[i]));
-            max_err = std::max(max_err, err);
+            double ref = ref_c[i];
+            double gpu = (double)host_c[i];
+            if (ref != gpu) {
+                double err = std::abs(gpu - ref);
+                max_err = std::max(max_err, err);
+                if (err_count < 10) {
+                    int row = i / N;
+                    int col = i % N;
+                    fprintf(stderr, "  error [%d,%d]: ref=%f gpu=%f\n",
+                            row, col, ref, gpu);
+                }
+                err_count++;
+                correct = false;
+            }
         }
-        correct = (max_err < 1e-3);
+        fprintf(stderr, "  %s", correct ? "PASS" : "FAIL");
+        if (!correct) {
+            fprintf(stderr, " (%d errors, max_error=%e)", err_count, max_err);
+        }
+        fprintf(stderr, "\n");
     }
 
     // --- Write JSON ---
@@ -687,30 +599,16 @@ static void run_benchmark(Ctx& ctx, const Args& args) {
     fprintf(fp, "{\n");
     fprintf(fp, "  \"size\": %d,\n", args.size);
     fprintf(fp, "  \"m\": %d, \"n\": %d, \"k\": %d,\n", M, N, K);
-
-    fprintf(fp, "  \"dispatch_times_us\": [");
-    for (size_t i = 0; i < dispatch_times_us.size(); i++) {
-        if (i > 0) fprintf(fp, ", ");
-        fprintf(fp, "%.2f", dispatch_times_us[i]);
-    }
-    fprintf(fp, "],\n");
-
-    fprintf(fp, "  \"mean_time_us\": %.2f,\n", mean_us);
-    fprintf(fp, "  \"std_time_us\": %.2f,\n", std_us);
+    fprintf(fp, "  \"elapsed_us\": %llu,\n", (unsigned long long)elapsed_us);
+    fprintf(fp, "  \"repeat_count\": %d,\n", repeatCount);
     fprintf(fp, "  \"gflops\": %.2f,\n", gflops);
+    fprintf(fp, "  \"tflops\": %.6f,\n", tflops);
     fprintf(fp, "  \"correct\": %s,\n", correct ? "true" : "false");
-    fprintf(fp, "  \"max_error\": %.6e,\n", max_err);
-    fprintf(fp, "  \"pipeline_stats\": { \"compute_invocations\": %llu }\n",
-            (unsigned long long)compute_invocations);
+    fprintf(fp, "  \"max_error\": %.6e\n", max_err);
     fprintf(fp, "}\n");
     fclose(fp);
 
-    fprintf(stderr, "Wrote %s  (%.1f GFLOP/s, mean %.1f µs)\n",
-            args.output_path.c_str(), gflops, mean_us);
-
     // --- Cleanup ---
-    if (ts_pool)    vkDestroyQueryPool(ctx.device, ts_pool, nullptr);
-    if (stats_pool) vkDestroyQueryPool(ctx.device, stats_pool, nullptr);
     vkFreeCommandBuffers(ctx.device, ctx.cmd_pool, 1, &cmd);
     vkDestroyDescriptorPool(ctx.device, desc_pool, nullptr);
     destroy_buffer(ctx, staging);
