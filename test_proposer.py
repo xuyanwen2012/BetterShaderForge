@@ -25,6 +25,13 @@ if not profile_path.exists():
 
 gpu_profile = json.loads(profile_path.read_text())
 
+# --- References ---
+references = {}
+refs_dir = Path("references")
+if refs_dir.exists():
+    for f in sorted(refs_dir.glob("*.comp.glsl")):
+        references[f.stem] = f.read_text()
+
 # --- Run ---
 foothold = Path("foothold.md").read_text()
 llm = LLM({"model": "sonnet", "verbose": True})
@@ -33,6 +40,8 @@ display.banner("Test: Proposer Agent")
 display.metric("GPU", gpu_profile.get("device_name", "unknown"))
 display.metric("Phase", "explore")
 display.metric("Round", 0)
+if references:
+    display.metric("References", ", ".join(references.keys()))
 display.separator()
 
 display.phase("Proposer", "Designing experiments...")
@@ -46,6 +55,7 @@ result = run_proposer(
     lessons=[],  # no prior lessons
     round_num=0,
     phase="explore",
+    references=references,
 )
 
 # --- Output ---

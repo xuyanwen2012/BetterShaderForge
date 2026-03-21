@@ -33,7 +33,7 @@ class LLM:
             "--system-prompt",
             system,
             "--max-turns",
-            "1",
+            "50",
             "--output-format",
             "stream-json",
             "--verbose",

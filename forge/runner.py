@@ -63,6 +63,13 @@ def run(config_path: str = "config.yaml"):
     baseline_shader_path = config["harness"]["baseline_shader"]
     baseline_source = Path(baseline_shader_path).read_text()
 
+    # Load reference shaders (user-provided examples)
+    references = _load_references()
+    if references:
+        display.dim(f"Loaded {len(references)} reference shader(s)")
+        for name in references:
+            display.dim(f"  - {name}")
+
     # Load lessons from prior runs
     lessons = _load_lessons()
     if lessons:
@@ -128,6 +135,7 @@ def run(config_path: str = "config.yaml"):
             lessons,
             round_num,
             phase,
+            references=references,
         )
         _save(round_dir, "proposal.json", proposal)
 
@@ -167,6 +175,7 @@ def run(config_path: str = "config.yaml"):
                 exp_dir,
                 config,
                 baseline_results,
+                references=references,
             )
 
             # Save per-experiment artifacts
@@ -317,6 +326,17 @@ def run(config_path: str = "config.yaml"):
     )
     display.cost_summary(llm.total_cost)
     display.dim("Artifacts in: artifacts/")
+
+
+def _load_references() -> dict[str, str]:
+    """Load reference shader files from references/ directory."""
+    refs_dir = Path("references")
+    if not refs_dir.exists():
+        return {}
+    refs = {}
+    for f in sorted(refs_dir.glob("*.comp.glsl")):
+        refs[f.stem] = f.read_text()
+    return refs
 
 
 def _try_load_round(round_dir: str) -> dict | None:

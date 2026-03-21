@@ -21,6 +21,7 @@ def run_proposer(
     lessons: list[dict],
     round_num: int,
     phase: str = "explore",
+    references: dict[str, str] | None = None,
 ) -> dict:
     """
     Propose a batch of experiments for this round.
@@ -73,6 +74,15 @@ def run_proposer(
     if round_reports:
         user_parts.append(
             "\n## Prior round reports\n" + _summarize_reports(round_reports)
+        )
+
+    if references:
+        ref_parts = []
+        for name, source in references.items():
+            ref_parts.append(f"### {name}\n```glsl\n{source}\n```")
+        user_parts.append(
+            "\n## Reference implementations (provided by user — learn from these)\n"
+            + "\n".join(ref_parts)
         )
 
     if lessons:

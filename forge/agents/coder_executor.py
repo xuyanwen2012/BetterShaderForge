@@ -25,6 +25,7 @@ def run_experiment(
     output_dir: str,
     config: dict,
     baseline_results: list[dict],
+    references: dict[str, str] | None = None,
 ) -> dict:
     """
     Implement one experiment: code → compile → benchmark → compare.
@@ -51,7 +52,7 @@ def run_experiment(
     exp_name = experiment.get("name", "variant")
 
     # --- Generate shader ---
-    user = _build_prompt(foothold, experiment, gpu_profile, champion_source)
+    user = _build_prompt(foothold, experiment, gpu_profile, champion_source, references)
     raw = llm.call(system, user)
     glsl_source = _extract_glsl(raw)
 
@@ -127,10 +128,12 @@ def _build_prompt(
     experiment: dict,
     gpu_profile: dict,
     champion_source: str,
+    references: dict[str, str] | None = None,
 ) -> str:
     """Build the user prompt for shader generation."""
     compute = gpu_profile.get("compute", {})
-    return f"""## Research goal
+    parts = [
+        f"""## Research goal
 {foothold}
 
 ## Experiment to implement
@@ -146,13 +149,26 @@ def _build_prompt(
 ## Champion shader (current best — use as starting point)
 ```glsl
 {champion_source}
-```
+```""",
+    ]
 
-Implement the experiment described above by modifying the champion shader.
-Change ONLY what the experiment specifies. Keep everything else the same.
-Output ONLY the complete GLSL source code in a ```glsl fenced block.
-Include a comment at the top explaining what you changed and why.
-"""
+    if references:
+        ref_parts = []
+        for name, source in references.items():
+            ref_parts.append(f"### {name}\n```glsl\n{source}\n```")
+        parts.append(
+            "\n## Reference implementations (learn from these, adapt to our descriptor layout)\n"
+            + "\n".join(ref_parts)
+        )
+
+    parts.append(
+        "\nImplement the experiment described above by modifying the champion shader.\n"
+        "Change ONLY what the experiment specifies. Keep everything else the same.\n"
+        "Output ONLY the complete GLSL source code in a ```glsl fenced block.\n"
+        "Include a comment at the top explaining what you changed and why."
+    )
+
+    return "\n".join(parts)
 
 
 def _repair(
